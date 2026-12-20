@@ -1,0 +1,539 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { Instagram, Lock } from 'lucide-react';
+import { auth, isOwnerUser } from './lib/firebase';
+import {
+  deletePhotoFromCloud,
+  deleteVideoFromCloud,
+  loadInquiriesFromCloud,
+  loadRemotePortfolio,
+  submitInquiryToCloud,
+  updateLogoInCloud,
+  uploadPhotosToCloud,
+  uploadVideoToCloud,
+} from './services/portfolioFirebase';
+import { SEED_PORTFOLIO } from './data/seedPortfolio';
+import { Discipline, Inquiry, PortfolioData, SportPhoto, VideoItem } from './types/portfolio';
+import { UploadWorkDraft, wrapLightboxIndex } from './utils/portfolio';
+import { AppPage, Header } from './components/Header';
+import { BrandMark } from './components/BrandMark';
+import { HomePage } from './components/HomePage';
+import { PortfolioHubPage } from './components/PortfolioHubPage';
+import { SportsSection } from './components/SportsSection';
+import { ShootCollectionSection, ShootSummary } from './components/ShootCollectionSection';
+import { VideoSideSection } from './components/VideoSideSection';
+import { OwnerUploadPage } from './components/OwnerUploadPage';
+import { UploadPreset } from './components/UploadSection';
+import { LightboxEntry, LightboxModal } from './components/LightboxModal';
+import { VideoModal } from './components/VideoModal';
+import { InquiryModal } from './components/InquiryModal';
+
+function parseHashRoute(): AppPage {
+  const hash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+  if (hash === 'portfolio') return 'portfolio';
+  if (hash === 'sports' || hash === 'portfolio/sports') return 'sports';
+  if (hash === 'cars' || hash === 'portfolio/cars') return 'cars';
+  if (hash === 'portraits' || hash === 'portfolio/portraits') return 'portraits';
+  if (hash === 'video' || hash === 'portfolio/video') return 'video';
+  if (hash === 'upload') return 'upload';
+  return 'home';
+}
+
+const PAGE_HASH: Record<AppPage, string> = {
+  home: '/',
+  portfolio: '/portfolio',
+  sports: '/sports',
+  cars: '/cars',
+  portraits: '/portraits',
+  video: '/video',
+  upload: '/upload',
+};
+
+export default function App() {
+  const [portfolio, setPortfolio] = useState<PortfolioData>(SEED_PORTFOLIO);
+  const [remotePhotoIds, setRemotePhotoIds] = useState<Set<string>>(new Set());
+  const [remoteVideoIds, setRemoteVideoIds] = useState<Set<string>>(new Set());
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const isOwner = isOwnerUser(user);
+
+  const [activePage, setActivePage] = useState<AppPage>(() => parseHashRoute());
+  const [selectedSport, setSelectedSport] = useState<string>('All');
+  const [activeCarShootId, setActiveCarShootId] = useState<string | null>(null);
+  const [activePortraitShootId, setActivePortraitShootId] = useState<string | null>(null);
+
+  const [lightboxState, setLightboxState] = useState<{
+    items: LightboxEntry[];
+    index: number;
+    section: 'sports' | 'cars' | 'portraits';
+  } | null>(null);
+  const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
+  const [inquiryOpen, setInquiryOpen] = useState(false);
+  const [uploadPreset, setUploadPreset] = useState<UploadPreset | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshCloudPortfolio = useCallback(async () => {
+    try {
+      const result = await loadRemotePortfolio();
+      if (!mountedRef.current) return;
+      setPortfolio((prev) => ({
+        ...result.portfolio,
+        inquiries: prev.inquiries,
+      }));
+      setRemotePhotoIds(result.remotePhotoIds);
+      setRemoteVideoIds(result.remoteVideoIds);
+      setHiddenIds(result.hiddenIds);
+    } catch {
+      // Keep current seed/state if network is temporarily unavailable
+    }
+  }, []);
+
+  // Listen to Firebase Google Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Load live public portfolio from Firestore on startup
+  useEffect(() => {
+    void refreshCloudPortfolio();
+  }, [refreshCloudPortfolio]);
+
+  // Load private booking inquiries ONLY when verified owner signs in
+  useEffect(() => {
+    if (!authReady || !isOwner) {
+      setPortfolio((prev) => (prev.inquiries.length > 0 ? { ...prev, inquiries: [] } : prev));
+      return;
+    }
+    loadInquiriesFromCloud()
+      .then((inquiries) => {
+        if (!mountedRef.current) return;
+        setPortfolio((prev) => ({ ...prev, inquiries }));
+      })
+      .catch(() => {
+        // Error already logged by handleFirestoreError
+      });
+  }, [authReady, isOwner]);
+
+  // Sync page state with browser back/forward navigation
+  useEffect(() => {
+    const handleHashChange = () => {
+      setActivePage(parseHashRoute());
+      setActiveCarShootId(null);
+      setActivePortraitShootId(null);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
+  const navigateTo = (page: AppPage) => {
+    setActivePage(page);
+    if (page !== 'cars') setActiveCarShootId(null);
+    if (page !== 'portraits') setActivePortraitShootId(null);
+    const nextHash = PAGE_HASH[page];
+    if (window.location.hash !== `#${nextHash}`) {
+      window.location.hash = nextHash;
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const navigatePortfolioCompat = (section?: 'sports' | 'cars' | 'portraits' | 'video') => {
+    navigateTo(section ?? 'portfolio');
+  };
+
+  const carSummaries: ShootSummary[] = portfolio.carShoots.map((s) => ({
+    id: s.id,
+    title: s.title,
+    subtitle: s.vehicle,
+    location: s.location,
+    date: s.date,
+    summary: s.summary,
+    coverImage: s.coverImage,
+    coverAlt: s.coverAlt,
+    frames: s.frames,
+  }));
+
+  const portraitSummaries: ShootSummary[] = portfolio.portraitShoots.map((s) => ({
+    id: s.id,
+    title: s.title,
+    subtitle: s.subject,
+    location: s.location,
+    date: s.date,
+    summary: s.summary,
+    coverImage: s.coverImage,
+    coverAlt: s.coverAlt,
+    frames: s.frames,
+  }));
+
+  const handleOpenSportPhoto = (index: number, list: SportPhoto[]) => {
+    const items: LightboxEntry[] = list.map((p) => ({
+      ...p,
+      contextLabel: `Sports · ${p.sport} · ${p.event}`,
+    }));
+    setLightboxState({ items, index, section: 'sports' });
+  };
+
+  const handleOpenShootFrame = (
+    section: 'cars' | 'portraits',
+    shoot: ShootSummary,
+    index: number
+  ) => {
+    const prefix = section === 'cars' ? 'Car Shoot' : 'Portrait Photoshoot';
+    const items: LightboxEntry[] = shoot.frames.map((frame) => ({
+      ...frame,
+      contextLabel: `${prefix} · ${shoot.title}`,
+    }));
+    setLightboxState({ items, index, section });
+  };
+
+  const currentSettings = {
+    customLogoUrl: portfolio.customLogoUrl,
+    sportCategories: portfolio.sportCategories,
+    hiddenIds,
+  };
+
+  const handlePublishPhotos = async (drafts: UploadWorkDraft[]) => {
+    if (!user || !isOwner || drafts.length === 0) return;
+    setCloudError(null);
+    setIsSaving(true);
+    try {
+      await uploadPhotosToCloud(user.uid, drafts, currentSettings);
+      await refreshCloudPortfolio();
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Failed to upload photos.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handlePublishVideo = async (draft: UploadWorkDraft) => {
+    if (!user || !isOwner) return;
+    setCloudError(null);
+    setIsSaving(true);
+    try {
+      await uploadVideoToCloud(user.uid, draft);
+      await refreshCloudPortfolio();
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Failed to save video.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleUpdateLogo = async (logoUrl: string) => {
+    if (!user || !isOwner) return;
+    setCloudError(null);
+    setIsSaving(true);
+    try {
+      await updateLogoInCloud(user.uid, logoUrl, currentSettings);
+      await refreshCloudPortfolio();
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Failed to update logo.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteFrame = async (frameId: string) => {
+    if (!user || !isOwner) return;
+    setLightboxState(null);
+    try {
+      await deletePhotoFromCloud(user.uid, frameId, remotePhotoIds.has(frameId), currentSettings);
+      await refreshCloudPortfolio();
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Failed to delete photo.');
+    }
+  };
+
+  const handleDeleteVideo = async (videoId: string) => {
+    if (!user || !isOwner) return;
+    setActiveVideo(null);
+    try {
+      await deleteVideoFromCloud(user.uid, videoId, remoteVideoIds.has(videoId), currentSettings);
+      await refreshCloudPortfolio();
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Failed to delete video.');
+    }
+  };
+
+  const handleResetDefaults = () => {
+    void refreshCloudPortfolio();
+  };
+
+  const handleSubmitInquiry = (inquiry: Inquiry) => {
+    void submitInquiryToCloud(inquiry).catch(() => {
+      // Error logged by handleFirestoreError
+    });
+    if (isOwner) {
+      setPortfolio((prev) => ({
+        ...prev,
+        inquiries: [inquiry, ...prev.inquiries],
+      }));
+    }
+  };
+
+  const handleJumpToUpload = (kind: Discipline, groupName = '') => {
+    setUploadPreset({ kind, groupName, nonce: Date.now() });
+    navigateTo('upload');
+  };
+
+  const handleJumpFromUpload = (kind: Discipline, groupName: string) => {
+    if (kind === 'sports') {
+      setSelectedSport(groupName || 'All');
+      navigateTo('sports');
+    } else if (kind === 'cars') {
+      const match = portfolio.carShoots.find(
+        (s) => s.title.toLowerCase() === groupName.toLowerCase()
+      );
+      if (match) setActiveCarShootId(match.id);
+      navigateTo('cars');
+    } else if (kind === 'portraits') {
+      const match = portfolio.portraitShoots.find(
+        (s) => s.title.toLowerCase() === groupName.toLowerCase()
+      );
+      if (match) setActivePortraitShootId(match.id);
+      navigateTo('portraits');
+    } else {
+      navigateTo('video');
+    }
+  };
+
+  return (
+    <div id="top" className="flex min-h-screen flex-col bg-[#09090B] text-[#F4F4F5]">
+      <Header
+        photographerName={portfolio.photographerName}
+        logoUrl={portfolio.customLogoUrl}
+        activePage={activePage}
+        showUploadLink={isOwner}
+        onNavigate={navigateTo}
+        onBookClick={() => setInquiryOpen(true)}
+      />
+
+      <main key={activePage} className="animate-fade-up flex-1">
+        {activePage === 'home' && (
+          <HomePage
+            portfolio={portfolio}
+            onNavigatePortfolio={navigatePortfolioCompat}
+            onBookClick={() => setInquiryOpen(true)}
+          />
+        )}
+
+        {activePage === 'portfolio' && (
+          <PortfolioHubPage
+            portfolio={portfolio}
+            onNavigatePage={(page) => navigateTo(page)}
+          />
+        )}
+
+        {activePage === 'sports' && (
+          <SportsSection
+            standalone
+            onBackToPortfolio={() => navigateTo('portfolio')}
+            categories={portfolio.sportCategories}
+            photos={portfolio.sportsPhotos}
+            selectedSport={selectedSport}
+            onSelectSport={setSelectedSport}
+            onOpenPhoto={handleOpenSportPhoto}
+            onAddSportPhoto={isOwner ? (sport) => handleJumpToUpload('sports', sport) : undefined}
+          />
+        )}
+
+        {activePage === 'cars' && (
+          <ShootCollectionSection
+            standalone
+            onBackToPortfolio={() => navigateTo('portfolio')}
+            id="cars"
+            heading="Cars"
+            addLabel="New Car Shoot"
+            addFrameLabel="Add Photos"
+            shoots={carSummaries}
+            activeShootId={activeCarShootId}
+            onSelectShoot={setActiveCarShootId}
+            onOpenFrame={(shoot, idx) => handleOpenShootFrame('cars', shoot, idx)}
+            onAddShoot={isOwner ? (existingTitle) => handleJumpToUpload('cars', existingTitle) : undefined}
+          />
+        )}
+
+        {activePage === 'portraits' && (
+          <ShootCollectionSection
+            standalone
+            onBackToPortfolio={() => navigateTo('portfolio')}
+            id="portraits"
+            heading="Portraits"
+            addLabel="New Photoshoot"
+            addFrameLabel="Add Photos"
+            shoots={portraitSummaries}
+            activeShootId={activePortraitShootId}
+            onSelectShoot={setActivePortraitShootId}
+            onOpenFrame={(shoot, idx) => handleOpenShootFrame('portraits', shoot, idx)}
+            onAddShoot={
+              isOwner ? (existingTitle) => handleJumpToUpload('portraits', existingTitle) : undefined
+            }
+          />
+        )}
+
+        {activePage === 'video' && (
+          <VideoSideSection
+            standalone
+            onBackToPortfolio={() => navigateTo('portfolio')}
+            videos={portfolio.videos}
+            onPlayVideo={(video) => setActiveVideo(video)}
+            onAddVideo={isOwner ? () => handleJumpToUpload('video', 'Cars') : undefined}
+          />
+        )}
+
+        {activePage === 'upload' && (
+          <OwnerUploadPage
+            authReady={authReady}
+            user={user}
+            portfolio={portfolio}
+            preset={uploadPreset}
+            cloudError={cloudError}
+            isSaving={isSaving}
+            onPublishPhotos={handlePublishPhotos}
+            onPublishVideo={handlePublishVideo}
+            onUpdateLogo={handleUpdateLogo}
+            onJumpToSection={handleJumpFromUpload}
+            onResetDefaults={handleResetDefaults}
+            onBackHome={() => navigateTo('home')}
+          />
+        )}
+      </main>
+
+      <footer className="border-t border-white/10 py-8">
+        <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-4 px-5 text-xs text-[#71717A] sm:flex-row sm:items-center sm:px-8">
+          <button
+            type="button"
+            onClick={() => navigateTo('home')}
+            className="inline-flex items-center gap-2.5 text-left transition-colors hover:text-[#E4E4E7] cursor-pointer"
+          >
+            <BrandMark
+              logoUrl={portfolio.customLogoUrl}
+              brandName={portfolio.photographerName}
+              className="h-6 w-6"
+            />
+            <span>
+              © {new Date().getFullYear()} {portfolio.photographerName}{' '}
+              <span aria-hidden="true">·</span> {portfolio.location}
+            </span>
+          </button>
+          <div className="flex flex-wrap items-center gap-6">
+            <button
+              type="button"
+              onClick={() => navigateTo('home')}
+              className="hover:text-[#E4E4E7] cursor-pointer"
+            >
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('portfolio')}
+              className="hover:text-[#E4E4E7] cursor-pointer"
+            >
+              Portfolio
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('sports')}
+              className="hover:text-[#E4E4E7] cursor-pointer"
+            >
+              Sports
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('cars')}
+              className="hover:text-[#E4E4E7] cursor-pointer"
+            >
+              Cars
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('portraits')}
+              className="hover:text-[#E4E4E7] cursor-pointer"
+            >
+              Portraits
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('video')}
+              className="hover:text-[#E4E4E7] cursor-pointer"
+            >
+              Videos
+            </button>
+            <a
+              href="https://www.instagram.com/pics.by.neff/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 hover:text-[#60A5FA]"
+            >
+              <Instagram className="h-3.5 w-3.5" aria-hidden="true" />
+              @pics.by.neff
+            </a>
+            <a
+              href={`tel:${portfolio.contactPhone.replace(/[^\d+]/g, '')}`}
+              className="font-mono tabular-nums hover:text-[#E4E4E7]"
+            >
+              {portfolio.contactPhone}
+            </a>
+            <button
+              type="button"
+              onClick={() => navigateTo('upload')}
+              aria-label={isOwner ? 'Open owner upload page' : 'Owner sign in'}
+              title={isOwner ? 'Upload studio' : 'Owner sign in'}
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-[#52525B] transition-colors hover:text-[#60A5FA] cursor-pointer"
+            >
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      {lightboxState && (
+        <LightboxModal
+          items={lightboxState.items}
+          activeIndex={lightboxState.index}
+          onClose={() => setLightboxState(null)}
+          onNavigate={(delta) =>
+            setLightboxState((prev) =>
+              prev
+                ? { ...prev, index: wrapLightboxIndex(prev.index, delta, prev.items.length) }
+                : null
+            )
+          }
+          onDelete={isOwner ? (id) => void handleDeleteFrame(id) : undefined}
+        />
+      )}
+
+      {activeVideo && (
+        <VideoModal
+          video={activeVideo}
+          onClose={() => setActiveVideo(null)}
+          onDelete={isOwner ? (id) => void handleDeleteVideo(id) : undefined}
+        />
+      )}
+
+      {inquiryOpen && (
+        <InquiryModal
+          contactPhone={portfolio.contactPhone}
+          onClose={() => setInquiryOpen(false)}
+          onSubmitInquiry={handleSubmitInquiry}
+        />
+      )}
+    </div>
+  );
+}

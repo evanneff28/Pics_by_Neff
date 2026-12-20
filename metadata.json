@@ -1,0 +1,6 @@
+{
+  "name": "Evan Neff Photography",
+  "description": "Photography portfolio featuring sports organized by sport, cars organized by shoot, portraits organized by photoshoot, and a compact video side-project reel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
