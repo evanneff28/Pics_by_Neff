@@ -24,8 +24,18 @@ export function HomePage({ portfolio, onNavigatePortfolio, onBookClick }: HomePa
         aria-labelledby="about-heading"
         className="mx-auto max-w-7xl px-5 pt-10 pb-14 sm:px-8 sm:pt-14 sm:pb-16"
       >
-        <div className="grid grid-cols-1 items-start gap-12 lg:grid-cols-12 lg:gap-12">
-          <div className="lg:col-span-6">
+        <div className="grid grid-cols-1 items-center gap-10 md:grid-cols-12 md:gap-12">
+          <div className="animate-fade-up md:col-span-5">
+            <div className="mx-auto max-w-[340px] md:mx-0 md:max-w-sm overflow-hidden rounded-xl bg-[#111114] ring-1 ring-white/10 shadow-2xl">
+              <PhotoImage
+                src="/assets/aistudio/image_10e9be55.png"
+                alt="Evan Neff holding a camera"
+                fit="natural"
+              />
+            </div>
+          </div>
+
+          <div className="md:col-span-7">
             <div className="animate-fade-up flex items-center gap-4">
               <BrandMark
                 logoUrl={portfolio.customLogoUrl}
@@ -43,9 +53,12 @@ export function HomePage({ portfolio, onNavigatePortfolio, onBookClick }: HomePa
               </div>
             </div>
 
-            <div className="animate-fade-up animate-delay-1 mt-6 max-w-xl text-base leading-relaxed text-[#A1A1AA]">
+            <div className="animate-fade-up animate-delay-1 mt-6 max-w-xl space-y-4 text-base leading-relaxed text-[#A1A1AA] sm:text-[17px]">
               <p>
-                I&apos;m Evan Neff, a photographer based in {portfolio.location} behind Pics by Neff. I shoot sports, cars, portraits, and videos.
+                Hey, I&apos;m Evan Neff — a photographer based in {portfolio.location} and the eye behind Pics by Neff. Whether I&apos;m on the sideline under Friday night lights, chasing clean angles at a car meet, or shooting portraits and highlight reels, I love turning real moments into sharp photos you&apos;ll actually want to share.
+              </p>
+              <p>
+                Take a look through my latest work below, and reach out anytime if you want to book a game, shoot, or session.
               </p>
             </div>
 
@@ -82,34 +95,34 @@ export function HomePage({ portfolio, onNavigatePortfolio, onBookClick }: HomePa
               </a>
             </div>
           </div>
+        </div>
 
-          <div className="animate-fade-up animate-delay-2 lg:col-span-6 lg:pl-8">
-            <div className="divide-y divide-white/10 border-t border-b border-white/10">
-              {(
-                [
-                  { section: 'sports' as const, title: 'Sports' },
-                  { section: 'cars' as const, title: 'Cars' },
-                  { section: 'portraits' as const, title: 'Portraits' },
-                  { section: 'video' as const, title: 'Videos' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.section}
-                  type="button"
-                  onClick={() => onNavigatePortfolio(item.section)}
-                  className="group flex w-full items-center justify-between gap-4 py-4 sm:py-5 text-left transition-colors hover:text-[#60A5FA] cursor-pointer"
-                >
-                  <h2 className="text-base font-semibold text-[#F4F4F5] transition-colors group-hover:text-[#60A5FA]">
-                    {item.title}
-                  </h2>
-                  <ArrowRight
-                    className="h-4 w-4 shrink-0 text-[#71717A] transition-all duration-200 group-hover:translate-x-1 group-hover:text-[#60A5FA]"
-                    aria-hidden="true"
-                  />
-                </button>
-              ))}
-            </div>
-          </div>
+        <div className="animate-fade-up animate-delay-2 mt-12 grid grid-cols-2 border-t border-white/10 sm:grid-cols-4">
+          {(
+            [
+              { section: 'sports' as const, title: 'Sports' },
+              { section: 'cars' as const, title: 'Cars' },
+              { section: 'portraits' as const, title: 'Portraits' },
+              { section: 'video' as const, title: 'Videos' },
+            ] as const
+          ).map((item, idx) => (
+            <button
+              key={item.section}
+              type="button"
+              onClick={() => onNavigatePortfolio(item.section)}
+              className={`group flex items-center justify-between gap-3 border-b border-white/10 px-4 py-5 text-left transition-colors hover:bg-white/[0.02] hover:text-[#60A5FA] cursor-pointer ${
+                idx % 2 === 1 ? 'border-l sm:border-l' : ''
+              } ${idx === 2 ? 'sm:border-l' : ''}`}
+            >
+              <h2 className="text-base font-semibold text-[#F4F4F5] transition-colors group-hover:text-[#60A5FA]">
+                {item.title}
+              </h2>
+              <ArrowRight
+                className="h-4 w-4 shrink-0 text-[#71717A] transition-all duration-200 group-hover:translate-x-1 group-hover:text-[#60A5FA]"
+                aria-hidden="true"
+              />
+            </button>
+          ))}
         </div>
       </section>
 
