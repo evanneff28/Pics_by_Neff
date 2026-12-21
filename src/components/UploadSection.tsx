@@ -16,6 +16,7 @@ import {
 } from '../utils/portfolio';
 import { BrandMark } from './BrandMark';
 import { isCloudinaryConfigured } from '../services/cloudinary';
+import { UploadProgress } from '../services/portfolioFirebase';
 
 interface QueuedPhoto {
   id: string;
@@ -43,7 +44,7 @@ interface UploadSectionProps {
   preset: UploadPreset | null;
   onPublishPhotos: (
     drafts: UploadWorkDraft[],
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (progress: UploadProgress) => void
   ) => Promise<PublishResult>;
   onPublishVideo: (draft: UploadWorkDraft) => Promise<PublishResult>;
   onUpdateLogo: (logoUrl: string) => void;
@@ -102,7 +103,7 @@ export function UploadSection({
   const [processing, setProcessing] = useState(false);
   const [prepProgress, setPrepProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const cloudinaryActive = isCloudinaryConfigured();
   const [lastUpload, setLastUpload] = useState<{
@@ -289,11 +290,16 @@ export function UploadSection({
     }));
 
     setUploading(true);
-    setUploadProgress({ done: 0, total: drafts.length });
+    setUploadProgress({
+      done: 0,
+      total: drafts.length,
+      percent: 0,
+      label: `Starting upload (${drafts.length} ${drafts.length === 1 ? 'photo' : 'photos'})…`,
+    });
     setErrors({});
     setLastUpload(null);
-    const result = await onPublishPhotos(drafts, (done, total) => {
-      setUploadProgress({ done, total });
+    const result = await onPublishPhotos(drafts, (progress) => {
+      setUploadProgress(progress);
     });
     setUploading(false);
     setUploadProgress(null);
@@ -876,18 +882,14 @@ export function UploadSection({
               {uploading && uploadProgress && uploadProgress.total > 0 && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs text-[#93C5FD]">
-                    <span>
-                      Uploading {uploadProgress.done} / {uploadProgress.total} photos…
-                    </span>
-                    <span className="font-mono tabular-nums">
-                      {Math.round((uploadProgress.done / uploadProgress.total) * 100)}%
-                    </span>
+                    <span>{uploadProgress.label}</span>
+                    <span className="font-mono tabular-nums">{uploadProgress.percent}%</span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                     <div
-                      className="h-full rounded-full bg-[#3B82F6] transition-all duration-200"
+                      className="h-full rounded-full bg-[#3B82F6] transition-all duration-150"
                       style={{
-                        width: `${Math.round((uploadProgress.done / uploadProgress.total) * 100)}%`,
+                        width: `${uploadProgress.percent}%`,
                       }}
                     />
                   </div>
@@ -913,7 +915,9 @@ export function UploadSection({
                 >
                   <Upload className="h-4 w-4" aria-hidden="true" />
                   {uploading && uploadProgress
-                    ? `Uploading ${uploadProgress.done}/${uploadProgress.total}…`
+                    ? uploadProgress.percent >= 92
+                      ? 'Saving…'
+                      : `Uploading ${uploadProgress.percent}%…`
                     : uploading
                       ? `Uploading ${queue.length} ${queue.length === 1 ? 'photo' : 'photos'}…`
                       : queue.length > 1

@@ -7,7 +7,7 @@ import { UploadWorkDraft } from '../utils/portfolio';
 import { BrandMark } from './BrandMark';
 import { PublishResult, UploadPreset, UploadSection } from './UploadSection';
 import { ManageGalleriesSection } from './ManageGalleriesSection';
-import { GalleryMetadataUpdate } from '../services/portfolioFirebase';
+import { GalleryMetadataUpdate, UploadProgress } from '../services/portfolioFirebase';
 
 interface OwnerUploadPageProps {
   authReady: boolean;
@@ -18,7 +18,7 @@ interface OwnerUploadPageProps {
   isSaving: boolean;
   onPublishPhotos: (
     drafts: UploadWorkDraft[],
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (progress: UploadProgress) => void
   ) => Promise<PublishResult>;
   onPublishVideo: (draft: UploadWorkDraft) => Promise<PublishResult>;
   onUpdateGallery: (

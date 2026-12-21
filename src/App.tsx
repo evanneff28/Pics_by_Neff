@@ -15,6 +15,7 @@ import {
   updateGalleryInPortfolio,
   updateLogoInCloud,
   uploadPhotosToCloud,
+  UploadProgress,
   uploadVideoToCloud,
 } from './services/portfolioFirebase';
 import {
@@ -269,7 +270,7 @@ export default function App() {
 
   const handlePublishPhotos = async (
     drafts: UploadWorkDraft[],
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (progress: UploadProgress) => void
   ): Promise<PublishResult> => {
     if (!user || !isOwner || drafts.length === 0) {
       return { ok: false, error: 'Please sign in as the portfolio owner to upload photos.' };

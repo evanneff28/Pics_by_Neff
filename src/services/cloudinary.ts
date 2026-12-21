@@ -25,7 +25,8 @@ function dataUrlToBlob(dataUrl: string): Blob {
 
 export async function uploadImageToCloudinary(
   imageDataUrl: string,
-  folder: 'sports' | 'cars' | 'portraits' | 'logo'
+  folder: 'sports' | 'cars' | 'portraits' | 'logo',
+  onByteProgress?: (fraction: number) => void
 ): Promise<string> {
   if (!isCloudinaryConfigured()) {
     throw new Error('Cloudinary is not configured.');
@@ -33,6 +34,7 @@ export async function uploadImageToCloudinary(
 
   // Pass already-hosted HTTPS URLs straight through
   if (!imageDataUrl.startsWith('data:image/')) {
+    onByteProgress?.(1);
     return imageDataUrl;
   }
 
@@ -42,25 +44,47 @@ export async function uploadImageToCloudinary(
   formData.append('upload_preset', UPLOAD_PRESET);
   formData.append('folder', `pics-by-neff/${folder}`);
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    body: formData,
+  const responseText = await new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', endpoint);
+    xhr.timeout = 30000;
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onByteProgress?.(Math.min(1, event.loaded / event.total));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onByteProgress?.(1);
+        resolve(xhr.responseText);
+        return;
+      }
+      let reason = `Cloudinary upload failed (${xhr.status}).`;
+      try {
+        const payload = JSON.parse(xhr.responseText) as { error?: { message?: string } };
+        if (payload?.error?.message) {
+          reason = `Cloudinary: ${payload.error.message}`;
+        }
+      } catch {
+        // ignore parse failure
+      }
+      reject(new Error(reason));
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading photo to Cloudinary.'));
+    };
+
+    xhr.ontimeout = () => {
+      reject(new Error('Cloudinary upload timed out. Check your connection and try a smaller batch.'));
+    };
+
+    xhr.send(formData);
   });
 
-  if (!response.ok) {
-    let reason = `Cloudinary upload failed (${response.status}).`;
-    try {
-      const payload = (await response.json()) as { error?: { message?: string } };
-      if (payload?.error?.message) {
-        reason = `Cloudinary: ${payload.error.message}`;
-      }
-    } catch {
-      // ignore parse failure
-    }
-    throw new Error(reason);
-  }
-
-  const data = (await response.json()) as { secure_url?: string };
+  const data = JSON.parse(responseText) as { secure_url?: string };
   if (!data.secure_url) {
     throw new Error('Cloudinary did not return an image URL.');
   }

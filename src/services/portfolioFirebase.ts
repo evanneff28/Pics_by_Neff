@@ -671,11 +671,18 @@ async function saveSettingsDoc(
   }
 }
 
+export interface UploadProgress {
+  done: number;
+  total: number;
+  percent: number;
+  label: string;
+}
+
 export async function uploadPhotosToCloud(
   ownerUid: string,
   drafts: UploadWorkDraft[],
   currentSettings: { customLogoUrl?: string; sportCategories: string[]; hiddenIds: string[] },
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (progress: UploadProgress) => void
 ): Promise<RemotePhotoDoc[]> {
   const nowLabel = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
   const categories = new Set(currentSettings.sportCategories);
@@ -686,8 +693,27 @@ export async function uploadPhotosToCloud(
   const total = photoDrafts.length;
   if (total === 0) return [];
 
+  const fileFractions = new Array<number>(total).fill(0);
   let completed = 0;
-  onProgress?.(0, total);
+
+  // With Cloudinary CDN, upload is 0–90% and tiny DB writes are 90–98%.
+  // Without Cloudinary (fallback blobs), local compression is 0–30% and DB batch uploads are 30–98%.
+  const prepWeight = useCloudinary ? 90 : 30;
+
+  const emitUploadProgress = () => {
+    const sum = fileFractions.reduce((acc, v) => acc + v, 0);
+    const percent = Math.min(prepWeight, Math.round((sum / total) * prepWeight));
+    onProgress?.({
+      done: completed,
+      total,
+      percent,
+      label: useCloudinary
+        ? `Uploading photos (${completed} / ${total})…`
+        : `Preparing photos (${completed} / ${total})…`,
+    });
+  };
+
+  emitUploadProgress();
 
   // Upload images in parallel (up to 6 concurrent uploads for much faster bulk shoots)
   const uploadedUrls = new Array<string>(total);
@@ -702,17 +728,21 @@ export async function uploadPhotosToCloud(
       const draft = photoDrafts[idx];
       if (draft.kind === 'video') continue;
       uploadedUrls[idx] = useCloudinary
-        ? await uploadImageToCloudinary(draft.imageUrl, draft.kind)
+        ? await uploadImageToCloudinary(draft.imageUrl, draft.kind, (fraction) => {
+            fileFractions[idx] = fraction;
+            emitUploadProgress();
+          })
         : await compressImageDataUrl(draft.imageUrl);
+      fileFractions[idx] = 1;
       completed += 1;
-      onProgress?.(completed, total);
+      emitUploadProgress();
     }
   };
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
   const created: RemotePhotoDoc[] = [];
-  const docsToWrite: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const docsToWrite: Array<{ id: string; data: Record<string, unknown>; byteSize: number }> = [];
 
   for (let idx = 0; idx < total; idx += 1) {
     const draft = photoDrafts[idx];
@@ -751,7 +781,8 @@ export async function uploadPhotosToCloud(
       docData.subtitle = subtitle;
     }
 
-    docsToWrite.push({ id, data: docData });
+    const byteSize = imageUrl.length + groupName.length + title.length + subtitle.length + caption.length + 512;
+    docsToWrite.push({ id, data: docData, byteSize });
     created.push({
       id,
       section: draft.kind,
@@ -768,19 +799,84 @@ export async function uploadPhotosToCloud(
     });
   }
 
-  // Save all Firestore metadata docs together in chunked batches (1 round-trip per 400 photos)
-  const chunkSize = 400;
-  for (let i = 0; i < docsToWrite.length; i += chunkSize) {
-    const chunk = docsToWrite.slice(i, i + chunkSize);
+  // Group docs into safe Firestore batches (max 800KB OR 200 docs per commit so we never hit 10MiB limit)
+  const MAX_BATCH_BYTES = 800_000;
+  const MAX_BATCH_DOCS = 200;
+  const batches: Array<Array<{ id: string; data: Record<string, unknown>; byteSize: number }>> = [];
+  let currentBatch: Array<{ id: string; data: Record<string, unknown>; byteSize: number }> = [];
+  let currentBytes = 0;
+
+  for (const item of docsToWrite) {
+    if (
+      currentBatch.length > 0 &&
+      (currentBatch.length >= MAX_BATCH_DOCS || currentBytes + item.byteSize > MAX_BATCH_BYTES)
+    ) {
+      batches.push(currentBatch);
+      currentBatch = [];
+      currentBytes = 0;
+    }
+    currentBatch.push(item);
+    currentBytes += item.byteSize;
+  }
+  if (currentBatch.length > 0) {
+    batches.push(currentBatch);
+  }
+
+  const commitWithTimeout = async (batch: ReturnType<typeof writeBatch>, timeoutMs = 30000) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        batch.commit(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  'Upload timed out while saving to the database. Try uploading fewer photos at a time.'
+                )
+              ),
+            timeoutMs
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  let savedDocs = 0;
+  for (let i = 0; i < batches.length; i += 1) {
+    const chunk = batches[i];
+    const startPercent = prepWeight + Math.round((savedDocs / total) * (98 - prepWeight));
+    onProgress?.({
+      done: savedDocs,
+      total,
+      percent: Math.min(98, startPercent),
+      label: useCloudinary
+        ? `Saving ${total} ${total === 1 ? 'photo' : 'photos'} to your portfolio…`
+        : `Uploading batch ${i + 1} of ${batches.length} (${savedDocs}/${total} saved)…`,
+    });
+
     const batch = writeBatch(db);
     for (const item of chunk) {
       batch.set(doc(db, 'photos', item.id), item.data);
     }
     try {
-      await batch.commit();
+      await commitWithTimeout(batch);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'photos/batch');
     }
+
+    savedDocs += chunk.length;
+    const endPercent = prepWeight + Math.round((savedDocs / total) * (98 - prepWeight));
+    onProgress?.({
+      done: savedDocs,
+      total,
+      percent: Math.min(98, endPercent),
+      label: useCloudinary
+        ? `Saving ${total} ${total === 1 ? 'photo' : 'photos'} to your portfolio…`
+        : `Saved ${savedDocs} / ${total} photos…`,
+    });
   }
 
   if (categoryAdded) {
@@ -789,6 +885,13 @@ export async function uploadPhotosToCloud(
       sportCategories: Array.from(categories),
     });
   }
+
+  onProgress?.({
+    done: total,
+    total,
+    percent: 100,
+    label: 'Done!',
+  });
 
   return created;
 }
