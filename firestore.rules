@@ -29,7 +29,10 @@ service cloud.firestore {
     function isOwner() {
       return isSignedIn()
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'evan.neff28@clhstx.net';
+        && request.auth.token.email in [
+          'evan.neff28@clhstx.net',
+          'evanneff828@gmail.com'
+        ];
     }
 
     function isValidOptionalString(data, field, maxLen) {

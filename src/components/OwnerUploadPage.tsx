@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { User, signInWithPopup, signOut } from 'firebase/auth';
 import { ArrowLeft, Lock, LogOut, ShieldAlert } from 'lucide-react';
-import { auth, googleProvider, isOwnerUser, OWNER_EMAIL } from '../lib/firebase';
+import { auth, googleProvider, isOwnerUser } from '../lib/firebase';
 import { Discipline, PortfolioData } from '../types/portfolio';
 import { UploadWorkDraft } from '../utils/portfolio';
 import { BrandMark } from './BrandMark';
@@ -82,7 +82,7 @@ export function OwnerUploadPage({
           </div>
           <h1 className="mt-4 text-2xl font-bold tracking-tight text-[#F4F4F5]">Owner Access</h1>
           <p className="mt-2 text-sm leading-relaxed text-[#A1A1AA]">
-            This upload studio is private and only accessible to the owner account ({OWNER_EMAIL}).
+            This upload studio is private and only accessible to the portfolio owner accounts.
           </p>
 
           {authError && (

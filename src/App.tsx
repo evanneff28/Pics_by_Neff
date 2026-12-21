@@ -434,7 +434,7 @@ export default function App() {
         photographerName={portfolio.photographerName}
         logoUrl={portfolio.customLogoUrl}
         activePage={activePage}
-        showUploadLink={isOwner}
+        showUploadLink={false}
         onNavigate={navigateTo}
         onBookClick={() => setInquiryOpen(true)}
       />
@@ -472,7 +472,6 @@ export default function App() {
             selectedSport={selectedSport}
             onSelectSport={setSelectedSport}
             onOpenPhoto={handleOpenSportPhoto}
-            onAddSportPhoto={isOwner ? (sport) => handleJumpToUpload('sports', sport) : undefined}
           />
         )}
 
@@ -488,7 +487,6 @@ export default function App() {
             activeShootId={activeCarShootId}
             onSelectShoot={setActiveCarShootId}
             onOpenFrame={(shoot, idx) => handleOpenShootFrame('cars', shoot, idx)}
-            onAddShoot={isOwner ? (existingTitle) => handleJumpToUpload('cars', existingTitle) : undefined}
           />
         )}
 
@@ -504,9 +502,6 @@ export default function App() {
             activeShootId={activePortraitShootId}
             onSelectShoot={setActivePortraitShootId}
             onOpenFrame={(shoot, idx) => handleOpenShootFrame('portraits', shoot, idx)}
-            onAddShoot={
-              isOwner ? (existingTitle) => handleJumpToUpload('portraits', existingTitle) : undefined
-            }
           />
         )}
 
@@ -516,7 +511,6 @@ export default function App() {
             onBackToPortfolio={() => navigateTo('portfolio')}
             videos={portfolio.videos}
             onPlayVideo={(video) => setActiveVideo(video)}
-            onAddVideo={isOwner ? () => handleJumpToUpload('video', 'Cars') : undefined}
           />
         )}
 

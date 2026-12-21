@@ -3,7 +3,10 @@ import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const OWNER_EMAIL = 'evan.neff28@clhstx.net';
+export const OWNER_EMAILS = [
+  'evan.neff28@clhstx.net',
+  'evanneff828@gmail.com',
+];
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -13,7 +16,8 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function isOwnerUser(user: User | null): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
-  return user.email.toLowerCase() === OWNER_EMAIL.toLowerCase();
+  const email = user.email.toLowerCase();
+  return OWNER_EMAILS.includes(email);
 }
 
 export enum OperationType {
