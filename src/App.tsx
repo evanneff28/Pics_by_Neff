@@ -5,13 +5,21 @@ import { auth, isOwnerUser } from './lib/firebase';
 import {
   deletePhotoFromCloud,
   deleteVideoFromCloud,
+  formatCloudError,
   loadInquiriesFromCloud,
   loadRemotePortfolio,
+  mergeUploadedPhotosIntoPortfolio,
+  removePhotoFromPortfolio,
   submitInquiryToCloud,
   updateLogoInCloud,
   uploadPhotosToCloud,
   uploadVideoToCloud,
 } from './services/portfolioFirebase';
+import {
+  isCacheFresh,
+  loadCachedPortfolio,
+  saveCachedPortfolio,
+} from './utils/portfolioCache';
 import { SEED_PORTFOLIO } from './data/seedPortfolio';
 import { Discipline, Inquiry, PortfolioData, SportPhoto, VideoItem } from './types/portfolio';
 import { UploadWorkDraft, wrapLightboxIndex } from './utils/portfolio';
@@ -23,7 +31,7 @@ import { SportsSection } from './components/SportsSection';
 import { ShootCollectionSection, ShootSummary } from './components/ShootCollectionSection';
 import { VideoSideSection } from './components/VideoSideSection';
 import { OwnerUploadPage } from './components/OwnerUploadPage';
-import { UploadPreset } from './components/UploadSection';
+import { PublishResult, UploadPreset } from './components/UploadSection';
 import { LightboxEntry, LightboxModal } from './components/LightboxModal';
 import { VideoModal } from './components/VideoModal';
 import { InquiryModal } from './components/InquiryModal';
@@ -74,6 +82,7 @@ export default function App() {
   const [uploadPreset, setUploadPreset] = useState<UploadPreset | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [publicNotice, setPublicNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -83,7 +92,41 @@ export default function App() {
     };
   }, []);
 
-  const refreshCloudPortfolio = useCallback(async () => {
+  const persistSnapshot = useCallback(
+    (
+      nextPortfolio: PortfolioData,
+      nextPhotoIds: Set<string>,
+      nextVideoIds: Set<string>,
+      nextHiddenIds: string[]
+    ) => {
+      void saveCachedPortfolio({
+        portfolio: nextPortfolio,
+        remotePhotoIds: Array.from(nextPhotoIds),
+        remoteVideoIds: Array.from(nextVideoIds),
+        hiddenIds: nextHiddenIds,
+        cachedAt: Date.now(),
+      });
+    },
+    []
+  );
+
+  const refreshCloudPortfolio = useCallback(async (force = false) => {
+    const cached = await loadCachedPortfolio();
+    if (cached && mountedRef.current) {
+      setPortfolio((prev) => ({
+        ...cached.portfolio,
+        inquiries: prev.inquiries,
+      }));
+      setRemotePhotoIds(new Set(cached.remotePhotoIds));
+      setRemoteVideoIds(new Set(cached.remoteVideoIds));
+      setHiddenIds(cached.hiddenIds);
+      setPublicNotice(null);
+    }
+
+    if (!force && isCacheFresh(cached)) {
+      return;
+    }
+
     try {
       const result = await loadRemotePortfolio();
       if (!mountedRef.current) return;
@@ -91,11 +134,26 @@ export default function App() {
         ...result.portfolio,
         inquiries: prev.inquiries,
       }));
-      setRemotePhotoIds(result.remotePhotoIds);
-      setRemoteVideoIds(result.remoteVideoIds);
+      setRemotePhotoIds(new Set(result.remotePhotoIds));
+      setRemoteVideoIds(new Set(result.remoteVideoIds));
       setHiddenIds(result.hiddenIds);
-    } catch {
-      // Keep current seed/state if network is temporarily unavailable
+      setPublicNotice(null);
+      setCloudError(null);
+      await saveCachedPortfolio({
+        portfolio: result.portfolio,
+        remotePhotoIds: result.remotePhotoIds,
+        remoteVideoIds: result.remoteVideoIds,
+        hiddenIds: result.hiddenIds,
+        cachedAt: Date.now(),
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const friendly = formatCloudError(err, 'Could not load photos right now.');
+      setCloudError(friendly);
+      // Only show public notice if we have zero cached photos to display
+      if (!cached) {
+        setPublicNotice('Photos are temporarily unavailable right now. Please check back shortly.');
+      }
     }
   }, []);
 
@@ -108,9 +166,9 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Load live public portfolio from Firestore on startup
+  // Load cached/live public portfolio on startup (cache avoids wasting Firestore read quota)
   useEffect(() => {
-    void refreshCloudPortfolio();
+    void refreshCloudPortfolio(false);
   }, [refreshCloudPortfolio]);
 
   // Load private booking inquiries ONLY when verified owner signs in
@@ -207,31 +265,57 @@ export default function App() {
     hiddenIds,
   };
 
-  const handlePublishPhotos = async (drafts: UploadWorkDraft[]) => {
-    if (!user || !isOwner || drafts.length === 0) return;
+  const handlePublishPhotos = async (drafts: UploadWorkDraft[]): Promise<PublishResult> => {
+    if (!user || !isOwner || drafts.length === 0) {
+      return { ok: false, error: 'Please sign in as the portfolio owner to upload photos.' };
+    }
     setCloudError(null);
     setIsSaving(true);
     try {
-      await uploadPhotosToCloud(user.uid, drafts, currentSettings);
-      await refreshCloudPortfolio();
+      const created = await uploadPhotosToCloud(user.uid, drafts, currentSettings);
+      if (!mountedRef.current) return { ok: true };
+      const nextPortfolio = mergeUploadedPhotosIntoPortfolio(portfolio, created);
+      const nextPhotoIds = new Set(remotePhotoIds);
+      created.forEach((doc) => nextPhotoIds.add(doc.id));
+      setPortfolio(nextPortfolio);
+      setRemotePhotoIds(nextPhotoIds);
+      setPublicNotice(null);
+      persistSnapshot(nextPortfolio, nextPhotoIds, remoteVideoIds, hiddenIds);
+      return { ok: true };
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Failed to upload photos.');
+      const friendly = formatCloudError(err, 'Failed to upload photos.');
+      if (mountedRef.current) setCloudError(friendly);
+      return { ok: false, error: friendly };
     } finally {
-      setIsSaving(false);
+      if (mountedRef.current) setIsSaving(false);
     }
   };
 
-  const handlePublishVideo = async (draft: UploadWorkDraft) => {
-    if (!user || !isOwner) return;
+  const handlePublishVideo = async (draft: UploadWorkDraft): Promise<PublishResult> => {
+    if (!user || !isOwner) {
+      return { ok: false, error: 'Please sign in as the portfolio owner to add videos.' };
+    }
     setCloudError(null);
     setIsSaving(true);
     try {
-      await uploadVideoToCloud(user.uid, draft);
-      await refreshCloudPortfolio();
+      const created = await uploadVideoToCloud(user.uid, draft);
+      if (!mountedRef.current) return { ok: true };
+      const nextPortfolio: PortfolioData = {
+        ...portfolio,
+        videos: [created, ...portfolio.videos],
+      };
+      const nextVideoIds = new Set(remoteVideoIds);
+      nextVideoIds.add(created.id);
+      setPortfolio(nextPortfolio);
+      setRemoteVideoIds(nextVideoIds);
+      persistSnapshot(nextPortfolio, remotePhotoIds, nextVideoIds, hiddenIds);
+      return { ok: true };
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Failed to save video.');
+      const friendly = formatCloudError(err, 'Failed to save video.');
+      if (mountedRef.current) setCloudError(friendly);
+      return { ok: false, error: friendly };
     } finally {
-      setIsSaving(false);
+      if (mountedRef.current) setIsSaving(false);
     }
   };
 
@@ -240,12 +324,18 @@ export default function App() {
     setCloudError(null);
     setIsSaving(true);
     try {
-      await updateLogoInCloud(user.uid, logoUrl, currentSettings);
-      await refreshCloudPortfolio();
+      const finalUrl = await updateLogoInCloud(user.uid, logoUrl, currentSettings);
+      if (!mountedRef.current) return;
+      const nextPortfolio: PortfolioData = {
+        ...portfolio,
+        customLogoUrl: finalUrl || undefined,
+      };
+      setPortfolio(nextPortfolio);
+      persistSnapshot(nextPortfolio, remotePhotoIds, remoteVideoIds, hiddenIds);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Failed to update logo.');
+      if (mountedRef.current) setCloudError(formatCloudError(err, 'Failed to update logo.'));
     } finally {
-      setIsSaving(false);
+      if (mountedRef.current) setIsSaving(false);
     }
   };
 
@@ -253,10 +343,21 @@ export default function App() {
     if (!user || !isOwner) return;
     setLightboxState(null);
     try {
-      await deletePhotoFromCloud(user.uid, frameId, remotePhotoIds.has(frameId), currentSettings);
-      await refreshCloudPortfolio();
+      const isRemote = remotePhotoIds.has(frameId);
+      await deletePhotoFromCloud(user.uid, frameId, isRemote, currentSettings);
+      if (!mountedRef.current) return;
+      const nextPortfolio = removePhotoFromPortfolio(portfolio, frameId);
+      const nextPhotoIds = new Set(remotePhotoIds);
+      nextPhotoIds.delete(frameId);
+      const nextHiddenIds = isRemote
+        ? hiddenIds
+        : Array.from(new Set([...hiddenIds, frameId]));
+      setPortfolio(nextPortfolio);
+      setRemotePhotoIds(nextPhotoIds);
+      setHiddenIds(nextHiddenIds);
+      persistSnapshot(nextPortfolio, nextPhotoIds, remoteVideoIds, nextHiddenIds);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Failed to delete photo.');
+      if (mountedRef.current) setCloudError(formatCloudError(err, 'Failed to delete photo.'));
     }
   };
 
@@ -264,15 +365,29 @@ export default function App() {
     if (!user || !isOwner) return;
     setActiveVideo(null);
     try {
-      await deleteVideoFromCloud(user.uid, videoId, remoteVideoIds.has(videoId), currentSettings);
-      await refreshCloudPortfolio();
+      const isRemote = remoteVideoIds.has(videoId);
+      await deleteVideoFromCloud(user.uid, videoId, isRemote, currentSettings);
+      if (!mountedRef.current) return;
+      const nextPortfolio: PortfolioData = {
+        ...portfolio,
+        videos: portfolio.videos.filter((v) => v.id !== videoId),
+      };
+      const nextVideoIds = new Set(remoteVideoIds);
+      nextVideoIds.delete(videoId);
+      const nextHiddenIds = isRemote
+        ? hiddenIds
+        : Array.from(new Set([...hiddenIds, videoId]));
+      setPortfolio(nextPortfolio);
+      setRemoteVideoIds(nextVideoIds);
+      setHiddenIds(nextHiddenIds);
+      persistSnapshot(nextPortfolio, remotePhotoIds, nextVideoIds, nextHiddenIds);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Failed to delete video.');
+      if (mountedRef.current) setCloudError(formatCloudError(err, 'Failed to delete video.'));
     }
   };
 
   const handleResetDefaults = () => {
-    void refreshCloudPortfolio();
+    void refreshCloudPortfolio(true);
   };
 
   const handleSubmitInquiry = (inquiry: Inquiry) => {
@@ -323,6 +438,14 @@ export default function App() {
         onNavigate={navigateTo}
         onBookClick={() => setInquiryOpen(true)}
       />
+
+      {publicNotice && activePage !== 'upload' && (
+        <div className="mx-auto mt-4 w-full max-w-7xl px-5 sm:px-8">
+          <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200">
+            {publicNotice}
+          </p>
+        </div>
+      )}
 
       <main key={activePage} className="animate-fade-up flex-1">
         {activePage === 'home' && (

@@ -5,7 +5,7 @@ import { auth, googleProvider, isOwnerUser, OWNER_EMAIL } from '../lib/firebase'
 import { Discipline, PortfolioData } from '../types/portfolio';
 import { UploadWorkDraft } from '../utils/portfolio';
 import { BrandMark } from './BrandMark';
-import { UploadPreset, UploadSection } from './UploadSection';
+import { PublishResult, UploadPreset, UploadSection } from './UploadSection';
 
 interface OwnerUploadPageProps {
   authReady: boolean;
@@ -14,8 +14,8 @@ interface OwnerUploadPageProps {
   preset: UploadPreset | null;
   cloudError: string | null;
   isSaving: boolean;
-  onPublishPhotos: (drafts: UploadWorkDraft[]) => Promise<void>;
-  onPublishVideo: (draft: UploadWorkDraft) => Promise<void>;
+  onPublishPhotos: (drafts: UploadWorkDraft[]) => Promise<PublishResult>;
+  onPublishVideo: (draft: UploadWorkDraft) => Promise<PublishResult>;
   onUpdateLogo: (logoUrl: string) => Promise<void>;
   onJumpToSection: (kind: Discipline, groupName: string) => void;
   onResetDefaults: () => void;
@@ -196,12 +196,8 @@ export function OwnerUploadPage({
       <UploadSection
         portfolio={portfolio}
         preset={preset}
-        onPublishPhotos={(drafts) => {
-          void onPublishPhotos(drafts);
-        }}
-        onPublishVideo={(draft) => {
-          void onPublishVideo(draft);
-        }}
+        onPublishPhotos={onPublishPhotos}
+        onPublishVideo={onPublishVideo}
         onUpdateLogo={(logoUrl) => {
           void onUpdateLogo(logoUrl);
         }}

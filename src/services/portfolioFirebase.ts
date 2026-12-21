@@ -22,8 +22,9 @@ import {
 } from '../types/portfolio';
 import { UploadWorkDraft } from '../utils/portfolio';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isCloudinaryConfigured, uploadImageToCloudinary } from './cloudinary';
 
-interface RemotePhotoDoc {
+export interface RemotePhotoDoc {
   id: string;
   section: 'sports' | 'cars' | 'portraits';
   groupName: string;
@@ -38,7 +39,7 @@ interface RemotePhotoDoc {
   ownerId: string;
 }
 
-interface RemoteVideoDoc {
+export interface RemoteVideoDoc {
   id: string;
   title: string;
   category: 'Sports' | 'Cars' | 'Portraits' | 'Other';
@@ -67,7 +68,8 @@ const DEFAULT_EXIF = {
   iso: '',
 };
 
-const MAX_PHOTO_DATA_URL_LEN = 820000;
+// Keep fallback Firestore-embedded images much tighter to preserve daily free read units
+const FALLBACK_MAX_PHOTO_DATA_URL_LEN = 260000;
 
 function sanitizeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 120);
@@ -79,9 +81,33 @@ function makeUniqueId(prefix: string): string {
   return sanitizeId(`${prefix}-${Date.now()}-${rand}`);
 }
 
+export function isQuotaExceededError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /quota\s*(limit\s*)?exceeded|resource[-_ ]exhausted/i.test(msg);
+}
+
+export function formatCloudError(err: unknown, fallback = 'Operation failed.'): string {
+  if (isQuotaExceededError(err)) {
+    return 'Daily free database limit reached (resets at midnight Pacific). Set up free Cloudinary hosting to prevent this.';
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed?.error) {
+      if (isQuotaExceededError(parsed.error)) {
+        return 'Daily free database limit reached (resets at midnight Pacific). Set up free Cloudinary hosting to prevent this.';
+      }
+      return parsed.error;
+    }
+  } catch {
+    // not JSON
+  }
+  return raw || fallback;
+}
+
 export async function compressImageDataUrl(
   dataUrl: string,
-  maxBytes = MAX_PHOTO_DATA_URL_LEN
+  maxBytes = FALLBACK_MAX_PHOTO_DATA_URL_LEN
 ): Promise<string> {
   if (!dataUrl.startsWith('data:image/')) return dataUrl;
   if (dataUrl.length <= maxBytes) return dataUrl;
@@ -90,10 +116,10 @@ export async function compressImageDataUrl(
     const img = new Image();
     img.onload = () => {
       const attempts = [
-        { maxDim: 1600, quality: 0.8 },
-        { maxDim: 1400, quality: 0.72 },
-        { maxDim: 1150, quality: 0.64 },
-        { maxDim: 920, quality: 0.56 },
+        { maxDim: 1400, quality: 0.74 },
+        { maxDim: 1200, quality: 0.66 },
+        { maxDim: 1000, quality: 0.58 },
+        { maxDim: 820, quality: 0.5 },
       ];
 
       for (const { maxDim, quality } of attempts) {
@@ -112,22 +138,140 @@ export async function compressImageDataUrl(
           return;
         }
       }
-      reject(new Error('Image is still too large after compression. Please try a smaller photo.'));
+      reject(new Error('Image is still too large. Please try a smaller photo.'));
     };
     img.onerror = () => reject(new Error('Could not read the image file.'));
     img.src = dataUrl;
   });
 }
 
+export function mergeUploadedPhotosIntoPortfolio(
+  current: PortfolioData,
+  newPhotos: RemotePhotoDoc[]
+): PortfolioData {
+  const categorySet = new Set(current.sportCategories);
+  const sportsPhotos = [...current.sportsPhotos];
+  const carShoots: CarShoot[] = current.carShoots.map((s) => ({ ...s, frames: [...s.frames] }));
+  const portraitShoots: PortraitShoot[] = current.portraitShoots.map((s) => ({
+    ...s,
+    frames: [...s.frames],
+  }));
+
+  for (const p of newPhotos) {
+    if (p.section === 'sports') {
+      if (p.groupName.trim()) categorySet.add(p.groupName.trim());
+      sportsPhotos.unshift({
+        id: p.id,
+        title: p.title,
+        sport: p.groupName,
+        event: p.subtitle || 'Event',
+        imageUrl: p.imageUrl,
+        alt: p.alt || p.groupName,
+        location: p.location,
+        date: p.date,
+        caption: p.caption,
+        aspect: p.aspect,
+        exif: DEFAULT_EXIF,
+      });
+    } else if (p.section === 'cars') {
+      const frame: PhotoFrame = {
+        id: p.id,
+        title: p.title,
+        imageUrl: p.imageUrl,
+        alt: p.alt || p.groupName,
+        location: p.location,
+        date: p.date,
+        caption: p.caption,
+        aspect: p.aspect,
+        exif: DEFAULT_EXIF,
+      };
+      const existing = carShoots.find(
+        (s) => s.title.toLowerCase() === p.groupName.trim().toLowerCase()
+      );
+      if (existing) {
+        existing.frames.unshift(frame);
+      } else {
+        carShoots.unshift({
+          id: `shoot-car-${sanitizeId(p.groupName)}`,
+          title: p.groupName,
+          vehicle: p.subtitle || '',
+          location: p.location,
+          date: p.date,
+          summary: p.caption,
+          coverImage: p.imageUrl,
+          coverAlt: frame.alt,
+          frames: [frame],
+        });
+      }
+    } else if (p.section === 'portraits') {
+      const frame: PhotoFrame = {
+        id: p.id,
+        title: p.title,
+        imageUrl: p.imageUrl,
+        alt: p.alt || p.groupName,
+        location: p.location,
+        date: p.date,
+        caption: p.caption,
+        aspect: p.aspect,
+        exif: DEFAULT_EXIF,
+      };
+      const existing = portraitShoots.find(
+        (s) => s.title.toLowerCase() === p.groupName.trim().toLowerCase()
+      );
+      if (existing) {
+        existing.frames.unshift(frame);
+      } else {
+        portraitShoots.unshift({
+          id: `shoot-port-${sanitizeId(p.groupName)}`,
+          title: p.groupName,
+          subject: p.subtitle || '',
+          location: p.location,
+          date: p.date,
+          summary: p.caption,
+          coverImage: p.imageUrl,
+          coverAlt: frame.alt,
+          frames: [frame],
+        });
+      }
+    }
+  }
+
+  return {
+    ...current,
+    sportCategories: Array.from(categorySet),
+    sportsPhotos,
+    carShoots,
+    portraitShoots,
+  };
+}
+
+export function removePhotoFromPortfolio(current: PortfolioData, photoId: string): PortfolioData {
+  return {
+    ...current,
+    sportsPhotos: current.sportsPhotos.filter((p) => p.id !== photoId),
+    carShoots: current.carShoots
+      .map((s) => ({ ...s, frames: s.frames.filter((f) => f.id !== photoId) }))
+      .filter((s) => s.frames.length > 0),
+    portraitShoots: current.portraitShoots
+      .map((s) => ({ ...s, frames: s.frames.filter((f) => f.id !== photoId) }))
+      .filter((s) => s.frames.length > 0),
+  };
+}
+
 function mergeRemoteIntoPortfolio(
   photos: RemotePhotoDoc[],
   videos: RemoteVideoDoc[],
   settings: RemoteSettingsDoc | null
-): { portfolio: PortfolioData; remotePhotoIds: Set<string>; remoteVideoIds: Set<string>; hiddenIds: string[] } {
+): {
+  portfolio: PortfolioData;
+  remotePhotoIds: string[];
+  remoteVideoIds: string[];
+  hiddenIds: string[];
+} {
   const hiddenIds = settings?.hiddenIds ?? [];
   const hiddenSet = new Set(hiddenIds);
-  const remotePhotoIds = new Set(photos.map((p) => p.id));
-  const remoteVideoIds = new Set(videos.map((v) => v.id));
+  const remotePhotoIds = photos.map((p) => p.id);
+  const remoteVideoIds = videos.map((v) => v.id);
 
   // Merge sport categories
   const categorySet = new Set<string>(SEED_PORTFOLIO.sportCategories);
@@ -140,39 +284,29 @@ function mergeRemoteIntoPortfolio(
     }
   }
 
-  // Merge sports photos (newest uploaded first)
-  const uploadedSports: SportPhoto[] = photos
+  const sportsPhotos: SportPhoto[] = photos
     .filter((p) => p.section === 'sports' && !hiddenSet.has(p.id))
     .map((p) => ({
       id: p.id,
       title: p.title,
       sport: p.groupName,
-      event: p.subtitle || 'Game Coverage',
+      event: p.subtitle || 'Event',
       imageUrl: p.imageUrl,
-      alt: p.alt || `${p.title} — ${p.groupName}`,
+      alt: p.alt || p.groupName,
       location: p.location,
       date: p.date,
       caption: p.caption,
       aspect: p.aspect,
       exif: DEFAULT_EXIF,
     }));
-  const seedSports = SEED_PORTFOLIO.sportsPhotos.filter((p) => !hiddenSet.has(p.id));
-  const sportsPhotos = [...uploadedSports, ...seedSports];
 
-  // Merge car shoots
-  const carShoots: CarShoot[] = SEED_PORTFOLIO.carShoots
-    .map((s) => ({
-      ...s,
-      frames: s.frames.filter((f) => !hiddenSet.has(f.id)),
-    }))
-    .filter((s) => s.frames.length > 0);
-
+  const carShoots: CarShoot[] = [];
   for (const p of photos.filter((x) => x.section === 'cars' && !hiddenSet.has(x.id))) {
     const frame: PhotoFrame = {
       id: p.id,
       title: p.title,
       imageUrl: p.imageUrl,
-      alt: p.alt || `${p.title} — ${p.groupName}`,
+      alt: p.alt || p.groupName,
       location: p.location,
       date: p.date,
       caption: p.caption,
@@ -188,7 +322,7 @@ function mergeRemoteIntoPortfolio(
       carShoots.unshift({
         id: `shoot-car-${sanitizeId(p.groupName)}`,
         title: p.groupName,
-        vehicle: p.subtitle || 'Automotive Shoot',
+        vehicle: p.subtitle || '',
         location: p.location,
         date: p.date,
         summary: p.caption,
@@ -199,20 +333,13 @@ function mergeRemoteIntoPortfolio(
     }
   }
 
-  // Merge portrait shoots
-  const portraitShoots: PortraitShoot[] = SEED_PORTFOLIO.portraitShoots
-    .map((s) => ({
-      ...s,
-      frames: s.frames.filter((f) => !hiddenSet.has(f.id)),
-    }))
-    .filter((s) => s.frames.length > 0);
-
+  const portraitShoots: PortraitShoot[] = [];
   for (const p of photos.filter((x) => x.section === 'portraits' && !hiddenSet.has(x.id))) {
     const frame: PhotoFrame = {
       id: p.id,
       title: p.title,
       imageUrl: p.imageUrl,
-      alt: p.alt || `${p.title} — ${p.groupName}`,
+      alt: p.alt || p.groupName,
       location: p.location,
       date: p.date,
       caption: p.caption,
@@ -228,7 +355,7 @@ function mergeRemoteIntoPortfolio(
       portraitShoots.unshift({
         id: `shoot-port-${sanitizeId(p.groupName)}`,
         title: p.groupName,
-        subject: p.subtitle || 'Portrait Session',
+        subject: p.subtitle || '',
         location: p.location,
         date: p.date,
         summary: p.caption,
@@ -239,7 +366,6 @@ function mergeRemoteIntoPortfolio(
     }
   }
 
-  // Merge videos
   const uploadedVideos: VideoItem[] = videos
     .filter((v) => !hiddenSet.has(v.id))
     .map((v) => ({
@@ -253,7 +379,6 @@ function mergeRemoteIntoPortfolio(
       aspectLabel: v.aspectLabel,
       frameTone: v.frameTone,
     }));
-  const seedVideos = SEED_PORTFOLIO.videos.filter((v) => !hiddenSet.has(v.id));
 
   return {
     portfolio: {
@@ -263,7 +388,7 @@ function mergeRemoteIntoPortfolio(
       sportsPhotos,
       carShoots,
       portraitShoots,
-      videos: [...uploadedVideos, ...seedVideos],
+      videos: uploadedVideos,
       inquiries: [],
     },
     remotePhotoIds,
@@ -338,15 +463,22 @@ export async function uploadPhotosToCloud(
   ownerUid: string,
   drafts: UploadWorkDraft[],
   currentSettings: { customLogoUrl?: string; sportCategories: string[]; hiddenIds: string[] }
-): Promise<void> {
+): Promise<RemotePhotoDoc[]> {
   const nowLabel = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
   const categories = new Set(currentSettings.sportCategories);
+  const useCloudinary = isCloudinaryConfigured();
   let categoryAdded = false;
+  const created: RemotePhotoDoc[] = [];
 
   for (const draft of drafts) {
     if (draft.kind === 'video') continue;
     const id = makeUniqueId(draft.kind);
-    const compressedUrl = await compressImageDataUrl(draft.imageUrl);
+
+    // Prefer Cloudinary free CDN (stores tiny HTTPS URL in Firestore instead of large blob)
+    const imageUrl = useCloudinary
+      ? await uploadImageToCloudinary(draft.imageUrl, draft.kind)
+      : await compressImageDataUrl(draft.imageUrl);
+
     const groupName = draft.groupName.trim().slice(0, 120) || 'Gallery';
     const title = draft.title.trim().slice(0, 140) || groupName.slice(0, 140);
     const subtitle = draft.subtitle?.trim().slice(0, 140) || '';
@@ -364,10 +496,10 @@ export async function uploadPhotosToCloud(
       section: draft.kind,
       groupName,
       title,
-      imageUrl: compressedUrl,
+      imageUrl,
       alt: groupName.slice(0, 240),
       location,
-      date: nowLabel,
+      date: draft.date.trim().slice(0, 40) || nowLabel,
       caption,
       aspect,
       ownerId: ownerUid,
@@ -382,6 +514,21 @@ export async function uploadPhotosToCloud(
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `photos/${id}`);
     }
+
+    created.push({
+      id,
+      section: draft.kind,
+      groupName,
+      title,
+      subtitle: subtitle || undefined,
+      imageUrl,
+      alt: groupName.slice(0, 240),
+      location,
+      date: draft.date.trim().slice(0, 40) || nowLabel,
+      caption,
+      aspect,
+      ownerId: ownerUid,
+    });
   }
 
   if (categoryAdded) {
@@ -390,32 +537,41 @@ export async function uploadPhotosToCloud(
       sportCategories: Array.from(categories),
     });
   }
+
+  return created;
 }
 
 export async function uploadVideoToCloud(
   ownerUid: string,
   draft: UploadWorkDraft
-): Promise<void> {
+): Promise<VideoItem> {
   const id = makeUniqueId('vid');
   const nowLabel = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
   const rawCat = draft.groupName.trim();
   const category: 'Sports' | 'Cars' | 'Portraits' | 'Other' =
     rawCat === 'Sports' || rawCat === 'Cars' || rawCat === 'Portraits' ? rawCat : 'Other';
+  const title = draft.title.trim().slice(0, 140) || 'Untitled Video';
+  const duration = (draft.subtitle?.trim() || '01:00').slice(0, 24);
+  const note = (draft.caption.trim() || '').slice(0, 400);
+  const date = draft.date.trim().slice(0, 40) || nowLabel;
+  const videoUrl = draft.videoUrl?.trim().slice(0, 1000) || undefined;
+  const frameTone: VideoItem['frameTone'] =
+    category === 'Cars' ? 'slate' : category === 'Sports' ? 'amber' : 'neutral';
 
   const docData: Record<string, unknown> = {
     id,
-    title: draft.title.trim().slice(0, 140) || 'Untitled Video',
+    title,
     category,
-    duration: (draft.subtitle?.trim() || '01:00').slice(0, 24),
-    date: nowLabel,
-    note: (draft.caption.trim() || 'Video edit.').slice(0, 400),
+    duration,
+    date,
+    note,
     aspectLabel: '16:9 · Video',
-    frameTone: category === 'Cars' ? 'slate' : category === 'Sports' ? 'amber' : 'neutral',
+    frameTone,
     ownerId: ownerUid,
     createdAt: serverTimestamp(),
   };
-  if (draft.videoUrl?.trim()) {
-    docData.videoUrl = draft.videoUrl.trim().slice(0, 1000);
+  if (videoUrl) {
+    docData.videoUrl = videoUrl;
   }
 
   try {
@@ -423,6 +579,18 @@ export async function uploadVideoToCloud(
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `videos/${id}`);
   }
+
+  return {
+    id,
+    title,
+    category,
+    duration,
+    date,
+    note,
+    videoUrl,
+    aspectLabel: '16:9 · Video',
+    frameTone,
+  };
 }
 
 export async function deletePhotoFromCloud(
@@ -465,12 +633,18 @@ export async function updateLogoInCloud(
   ownerUid: string,
   logoUrl: string,
   currentSettings: { customLogoUrl?: string; sportCategories: string[]; hiddenIds: string[] }
-): Promise<void> {
-  const compressed = logoUrl ? await compressImageDataUrl(logoUrl, 380000) : '';
+): Promise<string> {
+  let finalUrl = '';
+  if (logoUrl) {
+    finalUrl = isCloudinaryConfigured()
+      ? await uploadImageToCloudinary(logoUrl, 'logo')
+      : await compressImageDataUrl(logoUrl, 220000);
+  }
   await saveSettingsDoc(ownerUid, {
     ...currentSettings,
-    customLogoUrl: compressed || undefined,
+    customLogoUrl: finalUrl || undefined,
   });
+  return finalUrl;
 }
 
 export async function submitInquiryToCloud(inquiry: Inquiry): Promise<void> {

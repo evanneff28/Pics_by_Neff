@@ -15,6 +15,7 @@ import {
   isValidVideoOrWebUrl,
 } from '../utils/portfolio';
 import { BrandMark } from './BrandMark';
+import { isCloudinaryConfigured } from '../services/cloudinary';
 
 interface QueuedPhoto {
   id: string;
@@ -29,11 +30,16 @@ export interface UploadPreset {
   nonce: number;
 }
 
+export interface PublishResult {
+  ok: boolean;
+  error?: string;
+}
+
 interface UploadSectionProps {
   portfolio: PortfolioData;
   preset: UploadPreset | null;
-  onPublishPhotos: (drafts: UploadWorkDraft[]) => void;
-  onPublishVideo: (draft: UploadWorkDraft) => void;
+  onPublishPhotos: (drafts: UploadWorkDraft[]) => Promise<PublishResult>;
+  onPublishVideo: (draft: UploadWorkDraft) => Promise<PublishResult>;
   onUpdateLogo: (logoUrl: string) => void;
   onJumpToSection: (kind: Discipline, groupName: string) => void;
   onResetDefaults: () => void;
@@ -88,7 +94,9 @@ export function UploadSection({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const cloudinaryActive = isCloudinaryConfigured();
   const [lastUpload, setLastUpload] = useState<{
     count: number;
     kind: Discipline;
@@ -221,8 +229,9 @@ export function UploadSection({
     setQueue((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const handlePublishPhotos = (e: FormEvent) => {
+  const handlePublishPhotos = async (e: FormEvent) => {
     e.preventDefault();
+    if (uploading) return;
     const nextErrors: Record<string, string> = {};
     if (queue.length === 0) {
       nextErrors.files = 'Add at least one photo before uploading.';
@@ -251,16 +260,26 @@ export function UploadSection({
       imageUrl: item.imageUrl,
     }));
 
-    onPublishPhotos(drafts);
+    setUploading(true);
+    setErrors({});
+    setLastUpload(null);
+    const result = await onPublishPhotos(drafts);
+    setUploading(false);
+
+    if (!result.ok) {
+      setErrors({ submit: result.error || 'Upload failed. Your photos are still in the queue.' });
+      return;
+    }
+
     setLastUpload({ count: drafts.length, kind, groupName: groupName.trim() });
     setQueue([]);
     setSubtitle('');
     setCaption('');
-    setErrors({});
   };
 
-  const handlePublishVideo = (e: FormEvent) => {
+  const handlePublishVideo = async (e: FormEvent) => {
     e.preventDefault();
+    if (uploading) return;
     if (!videoTitle.trim()) {
       setVideoError('Enter a title for this video.');
       return;
@@ -270,7 +289,8 @@ export function UploadSection({
       return;
     }
     setVideoError('');
-    onPublishVideo({
+    setUploading(true);
+    const result = await onPublishVideo({
       kind: 'video',
       title: videoTitle.trim(),
       groupName: videoCategory,
@@ -281,6 +301,13 @@ export function UploadSection({
       imageUrl: '',
       videoUrl: videoUrl.trim(),
     });
+    setUploading(false);
+
+    if (!result.ok) {
+      setVideoError(result.error || 'Could not save video.');
+      return;
+    }
+
     setLastUpload({ count: 1, kind: 'video', groupName: videoCategory });
     setVideoTitle('');
     setVideoDuration('');
@@ -690,17 +717,35 @@ export function UploadSection({
                 </div>
               </div>
 
+              {errors.submit && (
+                <p className="rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+                  {errors.submit}
+                </p>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-6">
-                <div className="text-xs text-[#71717A]">
-                  <span>Saved online to your portfolio.</span>
+                <div className="text-xs text-[#71717A] max-w-md">
+                  {cloudinaryActive ? (
+                    <span>Hosted via Cloudinary CDN with lightweight database links.</span>
+                  ) : (
+                    <span>
+                      Tip: Set <code className="text-[#A1A1AA]">VITE_CLOUDINARY_CLOUD_NAME</code> and{' '}
+                      <code className="text-[#A1A1AA]">VITE_CLOUDINARY_UPLOAD_PRESET</code> in Vercel for free CDN hosting with zero database quota issues.
+                    </span>
+                  )}
                 </div>
 
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-2 rounded-md bg-[#2563EB] px-6 py-2.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-[#3B82F6] active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={uploading || processing}
+                  className="inline-flex items-center gap-2 rounded-md bg-[#2563EB] px-6 py-2.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-[#3B82F6] active:scale-[0.98] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Upload className="h-4 w-4" aria-hidden="true" />
-                  {queue.length > 1 ? `Upload ${queue.length} Photos` : 'Upload to Portfolio'}
+                  {uploading
+                    ? `Uploading ${queue.length} ${queue.length === 1 ? 'photo' : 'photos'}…`
+                    : queue.length > 1
+                      ? `Upload ${queue.length} Photos`
+                      : 'Upload to Portfolio'}
                 </button>
               </div>
             </form>
