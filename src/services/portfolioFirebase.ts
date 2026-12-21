@@ -683,6 +683,17 @@ export interface UploadProgress {
   label: string;
 }
 
+const uploadedCloudinaryUrlCache = new Map<string, string>();
+
+function fingerprintImage(dataUrl: string): string {
+  const len = dataUrl.length;
+  const head = dataUrl.slice(0, 128);
+  const midStart = Math.max(0, Math.floor(len / 2) - 64);
+  const mid = dataUrl.slice(midStart, midStart + 128);
+  const tail = dataUrl.slice(Math.max(0, len - 128));
+  return `${len}:${head}:${mid}:${tail}`;
+}
+
 export async function uploadPhotosToCloud(
   ownerUid: string,
   drafts: UploadWorkDraft[],
@@ -717,7 +728,9 @@ export async function uploadPhotosToCloud(
   emitUploadProgress();
 
   // Upload images in parallel (up to 6 concurrent uploads for much faster bulk shoots)
+  // Reuse any Cloudinary URL already uploaded earlier in this session so retries never create duplicates.
   const uploadedUrls = new Array<string>(total);
+  const fingerprints = photoDrafts.map((d) => fingerprintImage(d.imageUrl));
   const concurrency = Math.min(6, total);
   let nextIndex = 0;
 
@@ -728,14 +741,22 @@ export async function uploadPhotosToCloud(
       if (idx >= total) break;
       const draft = photoDrafts[idx];
       if (draft.kind === 'video') continue;
-      uploadedUrls[idx] = await uploadImageToCloudinary(
-        draft.imageUrl,
-        draft.kind,
-        (fraction) => {
-          fileFractions[idx] = fraction;
-          emitUploadProgress();
-        }
-      );
+      const fp = fingerprints[idx];
+      const cachedUrl = uploadedCloudinaryUrlCache.get(fp);
+      if (cachedUrl) {
+        uploadedUrls[idx] = cachedUrl;
+      } else {
+        const freshUrl = await uploadImageToCloudinary(
+          draft.imageUrl,
+          draft.kind,
+          (fraction) => {
+            fileFractions[idx] = fraction;
+            emitUploadProgress();
+          }
+        );
+        uploadedCloudinaryUrlCache.set(fp, freshUrl);
+        uploadedUrls[idx] = freshUrl;
+      }
       fileFractions[idx] = 1;
       completed += 1;
       emitUploadProgress();
@@ -948,6 +969,11 @@ export async function uploadPhotosToCloud(
       ...currentSettings,
       sportCategories: Array.from(categories),
     });
+  }
+
+  // Clear cached URLs now that all docs are saved cleanly
+  for (const fp of fingerprints) {
+    uploadedCloudinaryUrlCache.delete(fp);
   }
 
   onProgress?.({

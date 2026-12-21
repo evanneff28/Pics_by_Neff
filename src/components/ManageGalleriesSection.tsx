@@ -255,6 +255,10 @@ export function ManageGalleriesSection({
                 .filter((v) => v && v.trim())
                 .join(' · ');
 
+              const legacyCount = gallery.photos.filter((p) =>
+                p.imageUrl.startsWith('data:image/')
+              ).length;
+
               return (
                 <article
                   key={gallery.key}
@@ -275,6 +279,11 @@ export function ManageGalleriesSection({
                         <p className="mt-1 font-mono text-[11px] text-[#71717A] tabular-nums">
                           {gallery.photos.length}{' '}
                           {gallery.photos.length === 1 ? 'photo' : 'photos'}
+                          {legacyCount > 0 && (
+                            <span className="ml-2 font-sans text-amber-300/90">
+                              · Stored in database (re-upload to move to Cloudinary)
+                            </span>
+                          )}
                         </p>
                       </div>
                     </div>
