@@ -27,6 +27,9 @@ interface QueuedPhoto {
 export interface UploadPreset {
   kind: Discipline;
   groupName: string;
+  subtitle?: string;
+  location?: string;
+  date?: string;
   nonce: number;
 }
 
@@ -138,6 +141,9 @@ export function UploadSection({
     } else {
       setGroupName('');
     }
+    if (preset.subtitle !== undefined) setSubtitle(preset.subtitle);
+    if (preset.location !== undefined) setLocation(preset.location);
+    if (preset.date !== undefined) setDate(preset.date);
   }, [preset, portfolio.sportCategories]);
 
   const handleSelectKind = (next: 'sports' | 'cars' | 'portraits') => {

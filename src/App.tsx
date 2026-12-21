@@ -3,11 +3,16 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import { Instagram, Lock } from 'lucide-react';
 import { auth, isOwnerUser } from './lib/firebase';
 import {
+  deletePhotoFromCloud,
   formatCloudError,
+  GalleryMetadataUpdate,
   loadInquiriesFromCloud,
   loadRemotePortfolio,
   mergeUploadedPhotosIntoPortfolio,
+  removePhotoFromPortfolio,
   submitInquiryToCloud,
+  updateGalleryInCloud,
+  updateGalleryInPortfolio,
   updateLogoInCloud,
   uploadPhotosToCloud,
   uploadVideoToCloud,
@@ -336,6 +341,81 @@ export default function App() {
     }
   };
 
+  const handleUpdateGallery = async (
+    photoIds: string[],
+    update: GalleryMetadataUpdate
+  ): Promise<PublishResult> => {
+    if (!user || !isOwner) {
+      return { ok: false, error: 'Please sign in as the portfolio owner to edit galleries.' };
+    }
+    setCloudError(null);
+    setIsSaving(true);
+    try {
+      const remoteOnlyIds = photoIds.filter((id) => remotePhotoIds.has(id));
+      if (remoteOnlyIds.length > 0) {
+        await updateGalleryInCloud(user.uid, remoteOnlyIds, update, currentSettings);
+      }
+      if (!mountedRef.current) return { ok: true };
+      const nextPortfolio = updateGalleryInPortfolio(portfolio, photoIds, update);
+      setPortfolio(nextPortfolio);
+      persistSnapshot(nextPortfolio, remotePhotoIds, remoteVideoIds, hiddenIds);
+      return { ok: true };
+    } catch (err) {
+      const friendly = formatCloudError(err, 'Failed to update gallery.');
+      if (mountedRef.current) setCloudError(friendly);
+      return { ok: false, error: friendly };
+    } finally {
+      if (mountedRef.current) setIsSaving(false);
+    }
+  };
+
+  const handleDeletePhotoFromManager = async (photoId: string): Promise<PublishResult> => {
+    if (!user || !isOwner) {
+      return { ok: false, error: 'Please sign in as the portfolio owner to remove photos.' };
+    }
+    setCloudError(null);
+    setIsSaving(true);
+    try {
+      const isRemote = remotePhotoIds.has(photoId);
+      await deletePhotoFromCloud(user.uid, photoId, isRemote, currentSettings);
+      if (!mountedRef.current) return { ok: true };
+      const nextPortfolio = removePhotoFromPortfolio(portfolio, photoId);
+      const nextPhotoIds = new Set(remotePhotoIds);
+      nextPhotoIds.delete(photoId);
+      const nextHiddenIds = isRemote
+        ? hiddenIds
+        : Array.from(new Set([...hiddenIds, photoId]));
+      setPortfolio(nextPortfolio);
+      setRemotePhotoIds(nextPhotoIds);
+      setHiddenIds(nextHiddenIds);
+      persistSnapshot(nextPortfolio, nextPhotoIds, remoteVideoIds, nextHiddenIds);
+      return { ok: true };
+    } catch (err) {
+      const friendly = formatCloudError(err, 'Failed to remove photo.');
+      if (mountedRef.current) setCloudError(friendly);
+      return { ok: false, error: friendly };
+    } finally {
+      if (mountedRef.current) setIsSaving(false);
+    }
+  };
+
+  const handleAddPhotosToGallery = (gallery: {
+    section: 'sports' | 'cars' | 'portraits';
+    groupName: string;
+    subtitle: string;
+    location: string;
+    date: string;
+  }) => {
+    setUploadPreset({
+      kind: gallery.section,
+      groupName: gallery.groupName,
+      subtitle: gallery.subtitle,
+      location: gallery.location,
+      date: gallery.date,
+      nonce: Date.now(),
+    });
+  };
+
   const handleResetDefaults = () => {
     void refreshCloudPortfolio(true);
   };
@@ -474,6 +554,9 @@ export default function App() {
             isSaving={isSaving}
             onPublishPhotos={handlePublishPhotos}
             onPublishVideo={handlePublishVideo}
+            onUpdateGallery={handleUpdateGallery}
+            onDeletePhoto={handleDeletePhotoFromManager}
+            onAddPhotosToGallery={handleAddPhotosToGallery}
             onUpdateLogo={handleUpdateLogo}
             onJumpToSection={handleJumpFromUpload}
             onResetDefaults={handleResetDefaults}

@@ -6,6 +6,8 @@ import { Discipline, PortfolioData } from '../types/portfolio';
 import { UploadWorkDraft } from '../utils/portfolio';
 import { BrandMark } from './BrandMark';
 import { PublishResult, UploadPreset, UploadSection } from './UploadSection';
+import { ManageGalleriesSection } from './ManageGalleriesSection';
+import { GalleryMetadataUpdate } from '../services/portfolioFirebase';
 
 interface OwnerUploadPageProps {
   authReady: boolean;
@@ -16,6 +18,18 @@ interface OwnerUploadPageProps {
   isSaving: boolean;
   onPublishPhotos: (drafts: UploadWorkDraft[]) => Promise<PublishResult>;
   onPublishVideo: (draft: UploadWorkDraft) => Promise<PublishResult>;
+  onUpdateGallery: (
+    photoIds: string[],
+    update: GalleryMetadataUpdate
+  ) => Promise<PublishResult>;
+  onDeletePhoto: (photoId: string) => Promise<PublishResult>;
+  onAddPhotosToGallery: (gallery: {
+    section: 'sports' | 'cars' | 'portraits';
+    groupName: string;
+    subtitle: string;
+    location: string;
+    date: string;
+  }) => void;
   onUpdateLogo: (logoUrl: string) => Promise<void>;
   onJumpToSection: (kind: Discipline, groupName: string) => void;
   onResetDefaults: () => void;
@@ -31,6 +45,9 @@ export function OwnerUploadPage({
   isSaving,
   onPublishPhotos,
   onPublishVideo,
+  onUpdateGallery,
+  onDeletePhoto,
+  onAddPhotosToGallery,
   onUpdateLogo,
   onJumpToSection,
   onResetDefaults,
@@ -203,6 +220,16 @@ export function OwnerUploadPage({
         }}
         onJumpToSection={onJumpToSection}
         onResetDefaults={onResetDefaults}
+      />
+
+      <ManageGalleriesSection
+        portfolio={portfolio}
+        onUpdateGallery={onUpdateGallery}
+        onDeletePhoto={onDeletePhoto}
+        onAddPhotosToGallery={(gallery) => {
+          onAddPhotosToGallery(gallery);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
       />
     </div>
   );

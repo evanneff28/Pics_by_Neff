@@ -9,6 +9,7 @@ import {
   serverTimestamp,
   setDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { SEED_PORTFOLIO } from '../data/seedPortfolio';
 import {
@@ -243,6 +244,217 @@ export function mergeUploadedPhotosIntoPortfolio(
     carShoots,
     portraitShoots,
   };
+}
+
+export interface GalleryMetadataUpdate {
+  section: 'sports' | 'cars' | 'portraits';
+  groupName: string;
+  subtitle: string;
+  location: string;
+  date: string;
+}
+
+export function updateGalleryInPortfolio(
+  current: PortfolioData,
+  photoIds: string[],
+  update: GalleryMetadataUpdate
+): PortfolioData {
+  const idSet = new Set(photoIds);
+  const groupName = update.groupName.trim();
+  const subtitle = update.subtitle.trim();
+  const location = update.location.trim();
+  const date = update.date.trim();
+
+  if (update.section === 'sports') {
+    const categorySet = new Set(current.sportCategories);
+    if (groupName) categorySet.add(groupName);
+    const eventLabel = subtitle || 'Event';
+    return {
+      ...current,
+      sportCategories: Array.from(categorySet),
+      sportsPhotos: current.sportsPhotos.map((p) =>
+        idSet.has(p.id)
+          ? {
+              ...p,
+              sport: groupName,
+              event: eventLabel,
+              title: eventLabel,
+              alt: eventLabel,
+              location,
+              date,
+            }
+          : p
+      ),
+    };
+  }
+
+  if (update.section === 'cars') {
+    const matchingFrames: PhotoFrame[] = [];
+    const remainingShoots: CarShoot[] = [];
+
+    for (const shoot of current.carShoots) {
+      const kept: PhotoFrame[] = [];
+      for (const frame of shoot.frames) {
+        if (idSet.has(frame.id)) {
+          matchingFrames.push({
+            ...frame,
+            title: groupName,
+            alt: groupName,
+            location,
+            date,
+          });
+        } else {
+          kept.push(frame);
+        }
+      }
+      if (kept.length > 0) {
+        remainingShoots.push({
+          ...shoot,
+          coverImage: kept[0].imageUrl,
+          coverAlt: kept[0].alt,
+          frames: kept,
+        });
+      }
+    }
+
+    if (matchingFrames.length > 0) {
+      const existingTarget = remainingShoots.find(
+        (s) => s.title.toLowerCase() === groupName.toLowerCase()
+      );
+      if (existingTarget) {
+        existingTarget.frames = [...matchingFrames, ...existingTarget.frames];
+        existingTarget.vehicle = subtitle || existingTarget.vehicle;
+        existingTarget.location = location;
+        existingTarget.date = date;
+      } else {
+        remainingShoots.unshift({
+          id: `shoot-car-${sanitizeId(groupName)}`,
+          title: groupName,
+          vehicle: subtitle,
+          location,
+          date,
+          summary: matchingFrames[0].caption || '',
+          coverImage: matchingFrames[0].imageUrl,
+          coverAlt: groupName,
+          frames: matchingFrames,
+        });
+      }
+    }
+
+    return {
+      ...current,
+      carShoots: remainingShoots,
+    };
+  }
+
+  // portraits
+  const matchingFrames: PhotoFrame[] = [];
+  const remainingShoots: PortraitShoot[] = [];
+
+  for (const shoot of current.portraitShoots) {
+    const kept: PhotoFrame[] = [];
+    for (const frame of shoot.frames) {
+      if (idSet.has(frame.id)) {
+        matchingFrames.push({
+          ...frame,
+          title: groupName,
+          alt: groupName,
+          location,
+          date,
+        });
+      } else {
+        kept.push(frame);
+      }
+    }
+    if (kept.length > 0) {
+      remainingShoots.push({
+        ...shoot,
+        coverImage: kept[0].imageUrl,
+        coverAlt: kept[0].alt,
+        frames: kept,
+      });
+    }
+  }
+
+  if (matchingFrames.length > 0) {
+    const existingTarget = remainingShoots.find(
+      (s) => s.title.toLowerCase() === groupName.toLowerCase()
+    );
+    if (existingTarget) {
+      existingTarget.frames = [...matchingFrames, ...existingTarget.frames];
+      existingTarget.subject = subtitle || existingTarget.subject;
+      existingTarget.location = location;
+      existingTarget.date = date;
+    } else {
+      remainingShoots.unshift({
+        id: `shoot-port-${sanitizeId(groupName)}`,
+        title: groupName,
+        subject: subtitle,
+        location,
+        date,
+        summary: matchingFrames[0].caption || '',
+        coverImage: matchingFrames[0].imageUrl,
+        coverAlt: groupName,
+        frames: matchingFrames,
+      });
+    }
+  }
+
+  return {
+    ...current,
+    portraitShoots: remainingShoots,
+  };
+}
+
+export async function updateGalleryInCloud(
+  ownerUid: string,
+  photoIds: string[],
+  update: GalleryMetadataUpdate,
+  currentSettings: { customLogoUrl?: string; sportCategories: string[]; hiddenIds: string[] }
+): Promise<void> {
+  const groupName = update.groupName.trim().slice(0, 120);
+  const subtitle = update.subtitle.trim().slice(0, 140);
+  const location = update.location.trim().slice(0, 120);
+  const date = update.date.trim().slice(0, 40);
+  const displayTitle =
+    update.section === 'sports'
+      ? (subtitle || groupName).slice(0, 140)
+      : groupName.slice(0, 140);
+
+  if (!groupName) {
+    throw new Error(update.section === 'sports' ? 'Sport is required.' : 'Title is required.');
+  }
+
+  const fields = {
+    groupName,
+    subtitle,
+    title: displayTitle,
+    location,
+    date,
+    alt: displayTitle.slice(0, 240),
+  };
+
+  // Update in Firestore batches (max 500 ops per batch)
+  const chunkSize = 400;
+  for (let i = 0; i < photoIds.length; i += chunkSize) {
+    const chunk = photoIds.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      batch.update(doc(db, 'photos', id), fields);
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `photos/batch`);
+    }
+  }
+
+  if (update.section === 'sports' && !currentSettings.sportCategories.includes(groupName)) {
+    await saveSettingsDoc(ownerUid, {
+      ...currentSettings,
+      sportCategories: [...currentSettings.sportCategories, groupName],
+    });
+  }
 }
 
 export function removePhotoFromPortfolio(current: PortfolioData, photoId: string): PortfolioData {
