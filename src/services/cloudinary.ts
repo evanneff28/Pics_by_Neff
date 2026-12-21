@@ -1,5 +1,9 @@
-const CLOUD_NAME = (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME ?? '').trim();
-const UPLOAD_PRESET = (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET ?? '').trim();
+const DEFAULT_CLOUD_NAME = 'ejs3bokg';
+const DEFAULT_UPLOAD_PRESET = 'Pics By Neff';
+
+const CLOUD_NAME = (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME ?? '').trim() || DEFAULT_CLOUD_NAME;
+const UPLOAD_PRESET =
+  (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET ?? '').trim() || DEFAULT_UPLOAD_PRESET;
 
 export function isCloudinaryConfigured(): boolean {
   return Boolean(CLOUD_NAME && UPLOAD_PRESET);

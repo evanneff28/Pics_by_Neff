@@ -88,16 +88,23 @@ export function isQuotaExceededError(err: unknown): boolean {
   return /quota\s*(limit\s*)?exceeded|resource[-_ ]exhausted/i.test(msg);
 }
 
+function quotaMessage(): string {
+  if (isCloudinaryConfigured()) {
+    return 'Daily free database limit reached for today — it resets automatically at midnight Pacific (2:00 AM CT). Try uploading again after it resets.';
+  }
+  return 'Daily free database limit reached (resets at midnight Pacific / 2:00 AM CT). Set up free Cloudinary hosting to prevent this.';
+}
+
 export function formatCloudError(err: unknown, fallback = 'Operation failed.'): string {
   if (isQuotaExceededError(err)) {
-    return 'Daily free database limit reached (resets at midnight Pacific). Set up free Cloudinary hosting to prevent this.';
+    return quotaMessage();
   }
   const raw = err instanceof Error ? err.message : String(err);
   try {
     const parsed = JSON.parse(raw) as { error?: string };
     if (parsed?.error) {
       if (isQuotaExceededError(parsed.error)) {
-        return 'Daily free database limit reached (resets at midnight Pacific). Set up free Cloudinary hosting to prevent this.';
+        return quotaMessage();
       }
       return parsed.error;
     }
@@ -687,7 +694,6 @@ export async function uploadPhotosToCloud(
 ): Promise<RemotePhotoDoc[]> {
   const nowLabel = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
   const categories = new Set(currentSettings.sportCategories);
-  const useCloudinary = isCloudinaryConfigured();
   let categoryAdded = false;
 
   const photoDrafts = shuffleArray(drafts).filter((d) => d.kind !== 'video');
@@ -697,9 +703,8 @@ export async function uploadPhotosToCloud(
   const fileFractions = new Array<number>(total).fill(0);
   let completed = 0;
 
-  // With Cloudinary CDN, upload is 0–90% and tiny DB writes are 90–98%.
-  // Without Cloudinary (fallback blobs), local compression is 0–30% and DB batch uploads are 30–98%.
-  const prepWeight = useCloudinary ? 90 : 30;
+  // Always host photos on Cloudinary CDN by default so large image blobs never hit Firestore limits
+  const prepWeight = 90;
 
   const emitUploadProgress = () => {
     const sum = fileFractions.reduce((acc, v) => acc + v, 0);
@@ -708,9 +713,7 @@ export async function uploadPhotosToCloud(
       done: completed,
       total,
       percent,
-      label: useCloudinary
-        ? `Uploading photos (${completed} / ${total})…`
-        : `Preparing photos (${completed} / ${total})…`,
+      label: `Uploading photos (${completed} / ${total})…`,
     });
   };
 
@@ -718,7 +721,7 @@ export async function uploadPhotosToCloud(
 
   // Upload images in parallel (up to 6 concurrent uploads for much faster bulk shoots)
   const uploadedUrls = new Array<string>(total);
-  const concurrency = Math.min(useCloudinary ? 6 : 3, total);
+  const concurrency = Math.min(6, total);
   let nextIndex = 0;
 
   const worker = async () => {
@@ -728,12 +731,14 @@ export async function uploadPhotosToCloud(
       if (idx >= total) break;
       const draft = photoDrafts[idx];
       if (draft.kind === 'video') continue;
-      uploadedUrls[idx] = useCloudinary
-        ? await uploadImageToCloudinary(draft.imageUrl, draft.kind, (fraction) => {
-            fileFractions[idx] = fraction;
-            emitUploadProgress();
-          })
-        : await compressImageDataUrl(draft.imageUrl);
+      uploadedUrls[idx] = await uploadImageToCloudinary(
+        draft.imageUrl,
+        draft.kind,
+        (fraction) => {
+          fileFractions[idx] = fraction;
+          emitUploadProgress();
+        }
+      );
       fileFractions[idx] = 1;
       completed += 1;
       emitUploadProgress();

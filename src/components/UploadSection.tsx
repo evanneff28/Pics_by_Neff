@@ -15,7 +15,6 @@ import {
   isValidVideoOrWebUrl,
 } from '../utils/portfolio';
 import { BrandMark } from './BrandMark';
-import { isCloudinaryConfigured } from '../services/cloudinary';
 import { UploadProgress } from '../services/portfolioFirebase';
 
 interface QueuedPhoto {
@@ -105,7 +104,6 @@ export function UploadSection({
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const cloudinaryActive = isCloudinaryConfigured();
   const [lastUpload, setLastUpload] = useState<{
     count: number;
     kind: Discipline;
@@ -898,14 +896,7 @@ export function UploadSection({
 
               <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-6">
                 <div className="text-xs text-[#71717A] max-w-md">
-                  {cloudinaryActive ? (
-                    <span>Hosted via Cloudinary CDN with fast parallel uploads.</span>
-                  ) : (
-                    <span>
-                      Tip: Set <code className="text-[#A1A1AA]">VITE_CLOUDINARY_CLOUD_NAME</code> and{' '}
-                      <code className="text-[#A1A1AA]">VITE_CLOUDINARY_UPLOAD_PRESET</code> in Vercel for free CDN hosting with zero database quota issues.
-                    </span>
-                  )}
+                  <span>Hosted via Cloudinary CDN with fast parallel uploads.</span>
                 </div>
 
                 <button
