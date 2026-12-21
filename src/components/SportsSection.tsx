@@ -4,6 +4,7 @@ import { SportPhoto } from '../types/portfolio';
 import { filterSportsPhotos } from '../utils/portfolio';
 import { PhotoImage } from './PhotoImage';
 import { Reveal } from './Reveal';
+import { StaggeredPhotoGrid } from './StaggeredPhotoGrid';
 
 interface SportEventGroup {
   key: string;
@@ -179,26 +180,11 @@ export function SportsSection({
               </p>
             </div>
 
-            <div className="columns-1 gap-6 sm:columns-2 lg:columns-3">
-              {activeEvent.photos.map((photo, idx) => (
-                <article key={photo.id} className="group mb-6 break-inside-avoid">
-                  <button
-                    type="button"
-                    onClick={() => onOpenPhoto(idx, activeEvent.photos)}
-                    aria-label={`View photo ${idx + 1}`}
-                    className="block w-full overflow-hidden rounded-lg bg-[#111114] text-left cursor-pointer ring-1 ring-white/0 transition-all duration-300 group-hover:ring-[#3B82F6]/40"
-                  >
-                    <PhotoImage
-                      src={photo.imageUrl}
-                      alt={activeEvent.event}
-                      monochrome={photo.monochrome}
-                      fit="natural"
-                      className="group-hover:scale-[1.02]"
-                    />
-                  </button>
-                </article>
-              ))}
-            </div>
+            <StaggeredPhotoGrid
+              photos={activeEvent.photos}
+              altLabel={activeEvent.event}
+              onOpenPhoto={(idx) => onOpenPhoto(idx, activeEvent.photos)}
+            />
           </div>
         ) : eventGroups.length === 0 ? (
           <div className="animate-fade-up mt-10 flex flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#111114]/60 px-6 py-16 text-center">
@@ -222,8 +208,17 @@ export function SportsSection({
             key={selectedSport}
             className="animate-fade-up mt-10 grid grid-cols-1 items-start gap-8 sm:grid-cols-2 lg:grid-cols-3"
           >
-            {eventGroups.map((group) => (
-              <article key={group.key} className="group">
+            {eventGroups.map((group, idx) => {
+              const offsetClass =
+                eventGroups.length > 1
+                  ? idx % 3 === 1
+                    ? 'sm:mt-10'
+                    : idx % 3 === 2
+                      ? 'lg:mt-5'
+                      : ''
+                  : '';
+              return (
+                <article key={group.key} className={`group ${offsetClass}`}>
                 <button
                   type="button"
                   onClick={() => setActiveEventKey(group.key)}
@@ -258,7 +253,8 @@ export function SportsSection({
                   </span>
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

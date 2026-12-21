@@ -1,15 +1,14 @@
 import { useEffect } from 'react';
-import { ExternalLink, Film, Trash2, X } from 'lucide-react';
+import { ExternalLink, Film, X } from 'lucide-react';
 import { VideoItem } from '../types/portfolio';
 import { extractYouTubeEmbedUrl } from '../utils/portfolio';
 
 interface VideoModalProps {
   video: VideoItem;
   onClose: () => void;
-  onDelete?: (id: string) => void;
 }
 
-export function VideoModal({ video, onClose, onDelete }: VideoModalProps) {
+export function VideoModal({ video, onClose }: VideoModalProps) {
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -44,16 +43,6 @@ export function VideoModal({ video, onClose, onDelete }: VideoModalProps) {
             <h2 className="truncate text-lg font-semibold text-[#F4F4F5]">{video.title}</h2>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {onDelete && (
-              <button
-                type="button"
-                onClick={() => onDelete(video.id)}
-                aria-label={`Delete video ${video.title}`}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 text-[#A1A1AA] transition-colors hover:border-red-500/40 hover:text-red-400 cursor-pointer"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}

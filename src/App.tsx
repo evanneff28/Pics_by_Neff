@@ -3,13 +3,10 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import { Instagram, Lock } from 'lucide-react';
 import { auth, isOwnerUser } from './lib/firebase';
 import {
-  deletePhotoFromCloud,
-  deleteVideoFromCloud,
   formatCloudError,
   loadInquiriesFromCloud,
   loadRemotePortfolio,
   mergeUploadedPhotosIntoPortfolio,
-  removePhotoFromPortfolio,
   submitInquiryToCloud,
   updateLogoInCloud,
   uploadPhotosToCloud,
@@ -339,53 +336,6 @@ export default function App() {
     }
   };
 
-  const handleDeleteFrame = async (frameId: string) => {
-    if (!user || !isOwner) return;
-    setLightboxState(null);
-    try {
-      const isRemote = remotePhotoIds.has(frameId);
-      await deletePhotoFromCloud(user.uid, frameId, isRemote, currentSettings);
-      if (!mountedRef.current) return;
-      const nextPortfolio = removePhotoFromPortfolio(portfolio, frameId);
-      const nextPhotoIds = new Set(remotePhotoIds);
-      nextPhotoIds.delete(frameId);
-      const nextHiddenIds = isRemote
-        ? hiddenIds
-        : Array.from(new Set([...hiddenIds, frameId]));
-      setPortfolio(nextPortfolio);
-      setRemotePhotoIds(nextPhotoIds);
-      setHiddenIds(nextHiddenIds);
-      persistSnapshot(nextPortfolio, nextPhotoIds, remoteVideoIds, nextHiddenIds);
-    } catch (err) {
-      if (mountedRef.current) setCloudError(formatCloudError(err, 'Failed to delete photo.'));
-    }
-  };
-
-  const handleDeleteVideo = async (videoId: string) => {
-    if (!user || !isOwner) return;
-    setActiveVideo(null);
-    try {
-      const isRemote = remoteVideoIds.has(videoId);
-      await deleteVideoFromCloud(user.uid, videoId, isRemote, currentSettings);
-      if (!mountedRef.current) return;
-      const nextPortfolio: PortfolioData = {
-        ...portfolio,
-        videos: portfolio.videos.filter((v) => v.id !== videoId),
-      };
-      const nextVideoIds = new Set(remoteVideoIds);
-      nextVideoIds.delete(videoId);
-      const nextHiddenIds = isRemote
-        ? hiddenIds
-        : Array.from(new Set([...hiddenIds, videoId]));
-      setPortfolio(nextPortfolio);
-      setRemoteVideoIds(nextVideoIds);
-      setHiddenIds(nextHiddenIds);
-      persistSnapshot(nextPortfolio, remotePhotoIds, nextVideoIds, nextHiddenIds);
-    } catch (err) {
-      if (mountedRef.current) setCloudError(formatCloudError(err, 'Failed to delete video.'));
-    }
-  };
-
   const handleResetDefaults = () => {
     void refreshCloudPortfolio(true);
   };
@@ -632,7 +582,6 @@ export default function App() {
                 : null
             )
           }
-          onDelete={isOwner ? (id) => void handleDeleteFrame(id) : undefined}
         />
       )}
 
@@ -640,7 +589,6 @@ export default function App() {
         <VideoModal
           video={activeVideo}
           onClose={() => setActiveVideo(null)}
-          onDelete={isOwner ? (id) => void handleDeleteVideo(id) : undefined}
         />
       )}
 

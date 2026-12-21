@@ -2,6 +2,7 @@ import { ArrowLeft, Plus } from 'lucide-react';
 import { PhotoFrame } from '../types/portfolio';
 import { PhotoImage } from './PhotoImage';
 import { Reveal } from './Reveal';
+import { StaggeredPhotoGrid } from './StaggeredPhotoGrid';
 
 export interface ShootSummary {
   id: string;
@@ -113,26 +114,11 @@ export function ShootCollectionSection({
               </p>
             </div>
 
-            <div className="columns-1 gap-6 sm:columns-2 lg:columns-3">
-              {activeShoot.frames.map((frame, idx) => (
-                <article key={frame.id} className="group mb-6 break-inside-avoid">
-                  <button
-                    type="button"
-                    onClick={() => onOpenFrame(activeShoot, idx)}
-                    aria-label={`View photo ${idx + 1} from ${activeShoot.title}`}
-                    className="block w-full overflow-hidden rounded-lg bg-[#111114] text-left cursor-pointer ring-1 ring-white/0 transition-all duration-300 group-hover:ring-[#3B82F6]/40"
-                  >
-                    <PhotoImage
-                      src={frame.imageUrl}
-                      alt={activeShoot.title}
-                      monochrome={frame.monochrome}
-                      fit="natural"
-                      className="group-hover:scale-[1.02]"
-                    />
-                  </button>
-                </article>
-              ))}
-            </div>
+            <StaggeredPhotoGrid
+              photos={activeShoot.frames}
+              altLabel={activeShoot.title}
+              onOpenPhoto={(idx) => onOpenFrame(activeShoot, idx)}
+            />
           </div>
         ) : shoots.length === 0 ? (
           <div className="animate-fade-up mt-10 flex flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#111114]/60 px-6 py-16 text-center">
@@ -152,44 +138,54 @@ export function ShootCollectionSection({
           </div>
         ) : (
           <div className="mt-10 grid grid-cols-1 items-start gap-8 sm:grid-cols-2 lg:grid-cols-3">
-            {shoots.map((shoot, idx) => (
-              <Reveal key={shoot.id} delayMs={idx * 90}>
-                <article className="group">
-                  <button
-                    type="button"
-                    onClick={() => onSelectShoot(shoot.id)}
-                    aria-label={`Open ${shoot.title}`}
-                    className="block w-full overflow-hidden rounded-lg bg-[#111114] text-left cursor-pointer ring-1 ring-white/0 transition-all duration-300 group-hover:ring-[#3B82F6]/40"
-                  >
-                    <PhotoImage
-                      src={shoot.coverImage}
-                      alt={shoot.title}
-                      fit="natural"
-                      className="group-hover:scale-[1.02]"
-                    />
-                  </button>
-                  <div className="mt-4 flex items-baseline justify-between gap-4">
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => onSelectShoot(shoot.id)}
-                        className="text-left text-xl font-semibold text-[#F4F4F5] transition-colors hover:text-[#60A5FA] cursor-pointer"
-                      >
-                        {shoot.title}
-                      </button>
-                      <p className="mt-1 text-xs text-[#A1A1AA]">
-                        {[shoot.subtitle, shoot.location, shoot.date]
-                          .filter((p) => p && p.trim())
-                          .join(' · ')}
-                      </p>
+            {shoots.map((shoot, idx) => {
+              const offsetClass =
+                shoots.length > 1
+                  ? idx % 3 === 1
+                    ? 'sm:mt-10'
+                    : idx % 3 === 2
+                      ? 'lg:mt-5'
+                      : ''
+                  : '';
+              return (
+                <Reveal key={shoot.id} delayMs={idx * 90} className={offsetClass}>
+                  <article className="group">
+                    <button
+                      type="button"
+                      onClick={() => onSelectShoot(shoot.id)}
+                      aria-label={`Open ${shoot.title}`}
+                      className="block w-full overflow-hidden rounded-lg bg-[#111114] text-left cursor-pointer ring-1 ring-white/0 transition-all duration-300 group-hover:ring-[#3B82F6]/40"
+                    >
+                      <PhotoImage
+                        src={shoot.coverImage}
+                        alt={shoot.title}
+                        fit="natural"
+                        className="group-hover:scale-[1.02]"
+                      />
+                    </button>
+                    <div className="mt-4 flex items-baseline justify-between gap-4">
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onSelectShoot(shoot.id)}
+                          className="text-left text-xl font-semibold text-[#F4F4F5] transition-colors hover:text-[#60A5FA] cursor-pointer"
+                        >
+                          {shoot.title}
+                        </button>
+                        <p className="mt-1 text-xs text-[#A1A1AA]">
+                          {[shoot.subtitle, shoot.location, shoot.date]
+                            .filter((p) => p && p.trim())
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <span className="font-mono text-xs text-[#A1A1AA] tabular-nums whitespace-nowrap shrink-0">
+                        {shoot.frames.length} {shoot.frames.length === 1 ? 'photo' : 'photos'}
+                      </span>
                     </div>
-                    <span className="font-mono text-xs text-[#A1A1AA] tabular-nums whitespace-nowrap shrink-0">
-                      {shoot.frames.length} {shoot.frames.length === 1 ? 'photo' : 'photos'}
-                    </span>
-                  </div>
-                </article>
-              </Reveal>
-            ))}
+                  </article>
+                </Reveal>
+              );
+            })}
           </div>
         )}
       </div>

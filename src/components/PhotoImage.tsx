@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Camera } from 'lucide-react';
+import { PhotoWatermark } from './PhotoWatermark';
 
 interface PhotoImageProps {
   src: string;
@@ -10,6 +11,7 @@ interface PhotoImageProps {
   fit?: 'natural' | 'contain' | 'cover';
   className?: string;
   loading?: 'eager' | 'lazy';
+  watermark?: boolean;
 }
 
 export function PhotoImage({
@@ -20,6 +22,7 @@ export function PhotoImage({
   fit = 'natural',
   className = '',
   loading = 'lazy',
+  watermark = false,
 }: PhotoImageProps) {
   const [failed, setFailed] = useState(false);
 
@@ -43,15 +46,33 @@ export function PhotoImage({
         ? 'block max-h-full max-w-full h-auto w-auto object-contain'
         : 'block h-full w-full object-cover';
 
-  return (
+  const img = (
     <img
       src={src}
       alt={alt}
       loading={loading}
+      draggable={false}
       referrerPolicy="no-referrer"
+      onContextMenu={(e) => e.preventDefault()}
       onError={() => setFailed(true)}
       style={fit === 'cover' ? { objectPosition: focalPosition } : undefined}
-      className={`${sizingClass} transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${filterClass} ${className}`}
+      className={`${sizingClass} select-none transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${filterClass} ${className}`}
     />
+  );
+
+  if (!watermark) {
+    return img;
+  }
+
+  return (
+    <div
+      onContextMenu={(e) => e.preventDefault()}
+      className={`relative overflow-hidden select-none ${
+        fit === 'natural' ? 'block w-full' : 'inline-block max-h-full max-w-full'
+      }`}
+    >
+      {img}
+      <PhotoWatermark subtle={fit === 'natural'} />
+    </div>
   );
 }

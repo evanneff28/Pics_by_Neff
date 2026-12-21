@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
-import { ChevronLeft, ChevronRight, Trash2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { PhotoFrame } from '../types/portfolio';
-import { PhotoImage } from './PhotoImage';
+import { PhotoWatermark } from './PhotoWatermark';
 
 export interface LightboxEntry extends PhotoFrame {
   contextLabel: string;
@@ -12,7 +12,6 @@ interface LightboxModalProps {
   activeIndex: number;
   onClose: () => void;
   onNavigate: (delta: number) => void;
-  onDelete?: (id: string) => void;
 }
 
 export function LightboxModal({
@@ -20,7 +19,6 @@ export function LightboxModal({
   activeIndex,
   onClose,
   onNavigate,
-  onDelete,
 }: LightboxModalProps) {
   const item = items[activeIndex];
 
@@ -49,7 +47,8 @@ export function LightboxModal({
       role="dialog"
       aria-modal="true"
       aria-label="Photo viewer"
-      className="animate-backdrop-in fixed inset-0 z-50 flex flex-col bg-[#050506]/95 backdrop-blur-md"
+      onContextMenu={(e) => e.preventDefault()}
+      className="animate-backdrop-in fixed inset-0 z-50 flex flex-col bg-[#050506]/95 backdrop-blur-md select-none"
     >
       {/* Top Bar */}
       <div className="flex items-center justify-between border-b border-white/10 px-5 py-4 sm:px-8">
@@ -63,16 +62,6 @@ export function LightboxModal({
               {String(activeIndex + 1).padStart(2, '0')} / {String(items.length).padStart(2, '0')}
             </span>
           )}
-          {onDelete && (
-            <button
-              type="button"
-              onClick={() => onDelete(item.id)}
-              aria-label="Delete photo"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 text-[#A1A1AA] transition-colors hover:border-red-500/40 hover:text-red-400 cursor-pointer"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-          )}
           <button
             type="button"
             onClick={onClose}
@@ -84,8 +73,13 @@ export function LightboxModal({
         </div>
       </div>
 
-      {/* Main Stage — Original uncropped photo */}
-      <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4 sm:p-8">
+      {/* Main Stage — Smooth zoom-in preview with subtle watermark hugging exact photo bounds */}
+      <div
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+        className="relative flex flex-1 items-center justify-center overflow-hidden p-4 sm:p-8"
+      >
         {items.length > 1 && (
           <button
             type="button"
@@ -97,14 +91,27 @@ export function LightboxModal({
           </button>
         )}
 
-        <div className="flex h-full max-h-[78vh] w-full max-w-6xl items-center justify-center">
-          <PhotoImage
+        <div
+          key={item.id}
+          onContextMenu={(e) => e.preventDefault()}
+          className="animate-preview-expand relative inline-flex max-h-[78vh] max-w-[90vw] items-center justify-center overflow-hidden rounded-lg shadow-2xl ring-1 ring-white/10"
+        >
+          <img
             src={item.imageUrl}
             alt={item.contextLabel}
-            monochrome={item.monochrome}
-            loading="eager"
-            fit="contain"
-            className="rounded-md"
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onContextMenu={(e) => e.preventDefault()}
+            className={`block max-h-[78vh] max-w-[90vw] h-auto w-auto select-none ${
+              item.monochrome ? 'grayscale contrast-105' : ''
+            }`}
+          />
+          <PhotoWatermark />
+          {/* Transparent shield over photo to discourage dragging/long-press saving */}
+          <div
+            aria-hidden="true"
+            onContextMenu={(e) => e.preventDefault()}
+            className="absolute inset-0 z-10"
           />
         </div>
 
