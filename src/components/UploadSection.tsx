@@ -691,8 +691,8 @@ export function UploadSection({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+                  <div className="sm:col-span-6">
                     <label htmlFor="upload-sub" className="mb-1.5 block text-xs font-medium text-[#D4D4D8]">
                       {kind === 'sports'
                         ? 'Event name (groups photos under this event)'
@@ -715,7 +715,7 @@ export function UploadSection({
                       className="w-full rounded-md border border-white/15 bg-[#09090B] px-3 py-2.5 text-sm text-[#F4F4F5] placeholder:text-[#52525B]"
                     />
                   </div>
-                  <div>
+                  <div className="sm:col-span-3">
                     <label htmlFor="upload-location" className="mb-1.5 block text-xs font-medium text-[#D4D4D8]">
                       Location (optional)
                     </label>
@@ -728,7 +728,7 @@ export function UploadSection({
                       className="w-full rounded-md border border-white/15 bg-[#09090B] px-3 py-2.5 text-sm text-[#F4F4F5] placeholder:text-[#52525B]"
                     />
                   </div>
-                  <div>
+                  <div className="sm:col-span-3">
                     <label htmlFor="upload-date" className="mb-1.5 block text-xs font-medium text-[#D4D4D8]">
                       Date
                     </label>

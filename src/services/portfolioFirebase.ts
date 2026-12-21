@@ -799,9 +799,10 @@ export async function uploadPhotosToCloud(
     });
   }
 
-  // Group docs into safe Firestore batches (max 800KB OR 200 docs per commit so we never hit 10MiB limit)
+  // Group docs into small, reliable Firestore batches (max 10 docs OR 800KB per commit)
+  // Large 60+ doc atomic transactions can stall/timeout on free-tier Firestore; 10-doc chunks finish quickly & report progress.
   const MAX_BATCH_BYTES = 800_000;
-  const MAX_BATCH_DOCS = 200;
+  const MAX_BATCH_DOCS = 10;
   const batches: Array<Array<{ id: string; data: Record<string, unknown>; byteSize: number }>> = [];
   let currentBatch: Array<{ id: string; data: Record<string, unknown>; byteSize: number }> = [];
   let currentBytes = 0;
@@ -822,7 +823,7 @@ export async function uploadPhotosToCloud(
     batches.push(currentBatch);
   }
 
-  const commitWithTimeout = async (batch: ReturnType<typeof writeBatch>, timeoutMs = 30000) => {
+  const commitWithTimeout = async (batch: ReturnType<typeof writeBatch>, timeoutMs = 45000) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -832,7 +833,7 @@ export async function uploadPhotosToCloud(
             () =>
               reject(
                 new Error(
-                  'Upload timed out while saving to the database. Try uploading fewer photos at a time.'
+                  'Upload timed out while saving to the database. Please try again.'
                 )
               ),
             timeoutMs
@@ -852,19 +853,32 @@ export async function uploadPhotosToCloud(
       done: savedDocs,
       total,
       percent: Math.min(98, startPercent),
-      label: useCloudinary
-        ? `Saving ${total} ${total === 1 ? 'photo' : 'photos'} to your portfolio…`
-        : `Uploading batch ${i + 1} of ${batches.length} (${savedDocs}/${total} saved)…`,
+      label: `Saving ${savedDocs} / ${total} photos to your portfolio…`,
     });
 
-    const batch = writeBatch(db);
-    for (const item of chunk) {
-      batch.set(doc(db, 'photos', item.id), item.data);
-    }
-    try {
+    const writeChunk = async () => {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.set(doc(db, 'photos', item.id), item.data);
+      }
       await commitWithTimeout(batch);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'photos/batch');
+    };
+
+    try {
+      await writeChunk();
+    } catch (firstErr) {
+      const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+      // Do not retry quota or permission errors
+      if (msg.includes('quota') || msg.includes('permission')) {
+        handleFirestoreError(firstErr, OperationType.CREATE, 'photos/batch');
+      }
+      // Retry once after a brief pause on transient timeout/network hiccups
+      await new Promise((res) => setTimeout(res, 1500));
+      try {
+        await writeChunk();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, 'photos/batch');
+      }
     }
 
     savedDocs += chunk.length;
@@ -873,9 +887,7 @@ export async function uploadPhotosToCloud(
       done: savedDocs,
       total,
       percent: Math.min(98, endPercent),
-      label: useCloudinary
-        ? `Saving ${total} ${total === 1 ? 'photo' : 'photos'} to your portfolio…`
-        : `Saved ${savedDocs} / ${total} photos…`,
+      label: `Saved ${savedDocs} / ${total} photos…`,
     });
   }
 
