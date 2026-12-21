@@ -22,7 +22,8 @@ import {
   VideoItem,
 } from '../types/portfolio';
 import { shuffleArray, UploadWorkDraft } from '../utils/portfolio';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { isCloudinaryConfigured, uploadImageToCloudinary } from './cloudinary';
 
 export interface RemotePhotoDoc {
@@ -823,25 +824,78 @@ export async function uploadPhotosToCloud(
     batches.push(currentBatch);
   }
 
-  const commitWithTimeout = async (batch: ReturnType<typeof writeBatch>, timeoutMs = 45000) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+  // Commit photo metadata via direct Firestore REST :commit API using the signed-in owner's ID token.
+  // This bypasses WebChannel streaming hangs/silent SDK retry loops so saves complete in ~1s or return the exact error immediately.
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('You must be signed in as the portfolio owner to save photos.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents:commit`;
+  const docPrefix = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/photos`;
+
+  const commitRestChunk = async (
+    chunk: Array<{ id: string; data: Record<string, unknown>; byteSize: number }>
+  ) => {
+    const writes = chunk.map((item) => {
+      const fields: Record<string, { stringValue: string }> = {};
+      for (const [k, v] of Object.entries(item.data)) {
+        if (k === 'createdAt') continue;
+        if (typeof v === 'string') {
+          fields[k] = { stringValue: v };
+        }
+      }
+      return {
+        update: {
+          name: `${docPrefix}/${item.id}`,
+          fields,
+        },
+        updateTransforms: [
+          {
+            fieldPath: 'createdAt',
+            setToServerValue: 'REQUEST_TIME',
+          },
+        ],
+        currentDocument: { exists: false },
+      };
+    });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
     try {
-      await Promise.race([
-        batch.commit(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  'Upload timed out while saving to the database. Please try again.'
-                )
-              ),
-            timeoutMs
-          );
-        }),
-      ]);
+      const response = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ writes }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        let message = `Database save failed (${response.status}).`;
+        try {
+          const payload = (await response.json()) as {
+            error?: { message?: string; status?: string };
+          };
+          if (payload?.error?.message) {
+            message = payload.error.message;
+          }
+        } catch {
+          // ignore JSON parse error
+        }
+        throw new Error(message);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('Saving to the database timed out after 20 seconds. Please try again.');
+      }
+      throw err;
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
     }
   };
 
@@ -856,26 +910,22 @@ export async function uploadPhotosToCloud(
       label: `Saving ${savedDocs} / ${total} photos to your portfolio…`,
     });
 
-    const writeChunk = async () => {
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        batch.set(doc(db, 'photos', item.id), item.data);
-      }
-      await commitWithTimeout(batch);
-    };
-
     try {
-      await writeChunk();
+      await commitRestChunk(chunk);
     } catch (firstErr) {
       const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
-      // Do not retry quota or permission errors
-      if (msg.includes('quota') || msg.includes('permission')) {
+      if (
+        msg.includes('quota') ||
+        msg.includes('permission') ||
+        msg.includes('unauthenticated') ||
+        msg.includes('already exists')
+      ) {
         handleFirestoreError(firstErr, OperationType.CREATE, 'photos/batch');
       }
-      // Retry once after a brief pause on transient timeout/network hiccups
-      await new Promise((res) => setTimeout(res, 1500));
+      // Retry once after a brief pause on transient network hiccups
+      await new Promise((res) => setTimeout(res, 1000));
       try {
-        await writeChunk();
+        await commitRestChunk(chunk);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'photos/batch');
       }

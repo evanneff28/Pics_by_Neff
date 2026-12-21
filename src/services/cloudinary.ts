@@ -51,7 +51,8 @@ export async function uploadImageToCloudinary(
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) {
-        onByteProgress?.(Math.min(1, event.loaded / event.total));
+        // Reserve final 5% of each photo for Cloudinary's server response
+        onByteProgress?.(Math.min(0.95, (event.loaded / event.total) * 0.95));
       }
     };
 
