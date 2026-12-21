@@ -1,5 +1,7 @@
+import { useMemo } from 'react';
 import { ArrowLeft, Plus } from 'lucide-react';
 import { PhotoFrame } from '../types/portfolio';
+import { shuffleArray } from '../utils/portfolio';
 import { PhotoImage } from './PhotoImage';
 import { Reveal } from './Reveal';
 import { StaggeredPhotoGrid } from './StaggeredPhotoGrid';
@@ -43,7 +45,23 @@ export function ShootCollectionSection({
   standalone = false,
   onBackToPortfolio,
 }: ShootCollectionSectionProps) {
-  const activeShoot = activeShootId ? shoots.find((s) => s.id === activeShootId) : undefined;
+  const shootsSignature = shoots
+    .map((s) => `${s.id}:${s.frames.map((f) => f.id).join(',')}`)
+    .join('|');
+
+  const shuffledShoots = useMemo<ShootSummary[]>(
+    () =>
+      shoots.map((shoot) => ({
+        ...shoot,
+        frames: shuffleArray(shoot.frames),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shootsSignature]
+  );
+
+  const activeShoot = activeShootId
+    ? shuffledShoots.find((s) => s.id === activeShootId)
+    : undefined;
 
   return (
     <section
@@ -120,7 +138,7 @@ export function ShootCollectionSection({
               onOpenPhoto={(idx) => onOpenFrame(activeShoot, idx)}
             />
           </div>
-        ) : shoots.length === 0 ? (
+        ) : shuffledShoots.length === 0 ? (
           <div className="animate-fade-up mt-10 flex flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#111114]/60 px-6 py-16 text-center">
             <h3 className="text-lg font-semibold text-[#F4F4F5]">
               {id === 'cars' ? 'No car photos yet' : 'No portrait photos yet'}
@@ -138,9 +156,9 @@ export function ShootCollectionSection({
           </div>
         ) : (
           <div className="mt-10 grid grid-cols-1 items-start gap-8 sm:grid-cols-2 lg:grid-cols-3">
-            {shoots.map((shoot, idx) => {
+            {shuffledShoots.map((shoot, idx) => {
               const offsetClass =
-                shoots.length > 1
+                shuffledShoots.length > 1
                   ? idx % 3 === 1
                     ? 'sm:mt-10'
                     : idx % 3 === 2

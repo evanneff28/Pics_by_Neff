@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Plus } from 'lucide-react';
 import { SportPhoto } from '../types/portfolio';
-import { filterSportsPhotos } from '../utils/portfolio';
+import { filterSportsPhotos, shuffleArray } from '../utils/portfolio';
 import { PhotoImage } from './PhotoImage';
 import { Reveal } from './Reveal';
 import { StaggeredPhotoGrid } from './StaggeredPhotoGrid';
@@ -42,6 +42,8 @@ export function SportsSection({
   const filtered = filterSportsPhotos(photos, selectedSport);
   const filterTabs = ['All', ...categories];
 
+  const filteredSignature = `${selectedSport}::${filtered.map((p) => p.id).join(',')}`;
+
   const eventGroups = useMemo<SportEventGroup[]>(() => {
     const map = new Map<string, SportEventGroup>();
     for (const photo of filtered) {
@@ -62,8 +64,16 @@ export function SportsSection({
         });
       }
     }
-    return Array.from(map.values());
-  }, [filtered]);
+    return Array.from(map.values()).map((group) => {
+      const shuffled = shuffleArray(group.photos);
+      return {
+        ...group,
+        cover: shuffled[0] ?? group.cover,
+        photos: shuffled,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredSignature]);
 
   const activeEvent = activeEventKey
     ? eventGroups.find((g) => g.key === activeEventKey) ?? null

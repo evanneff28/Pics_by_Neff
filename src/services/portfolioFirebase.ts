@@ -20,7 +20,7 @@ import {
   SportPhoto,
   VideoItem,
 } from '../types/portfolio';
-import { UploadWorkDraft } from '../utils/portfolio';
+import { shuffleArray, UploadWorkDraft } from '../utils/portfolio';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isCloudinaryConfigured, uploadImageToCloudinary } from './cloudinary';
 
@@ -470,7 +470,9 @@ export async function uploadPhotosToCloud(
   let categoryAdded = false;
   const created: RemotePhotoDoc[] = [];
 
-  for (const draft of drafts) {
+  const randomizedDrafts = shuffleArray(drafts);
+
+  for (const draft of randomizedDrafts) {
     if (draft.kind === 'video') continue;
     const id = makeUniqueId(draft.kind);
 

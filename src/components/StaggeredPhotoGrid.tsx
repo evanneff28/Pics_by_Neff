@@ -39,7 +39,6 @@ export function StaggeredPhotoGrid({
           alt={altLabel}
           monochrome={photo.monochrome}
           fit="natural"
-          watermark
           className="group-hover:scale-[1.02]"
         />
       </button>
