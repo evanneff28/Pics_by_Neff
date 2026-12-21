@@ -89,10 +89,7 @@ export function isQuotaExceededError(err: unknown): boolean {
 }
 
 function quotaMessage(): string {
-  if (isCloudinaryConfigured()) {
-    return 'Daily free database limit reached for today — it resets automatically at midnight Pacific (2:00 AM CT). Try uploading again after it resets.';
-  }
-  return 'Daily free database limit reached (resets at midnight Pacific / 2:00 AM CT). Set up free Cloudinary hosting to prevent this.';
+  return 'Daily free database limit reached for today — it resets automatically at midnight Pacific (2:00 AM CT). Try uploading again after it resets.';
 }
 
 export function formatCloudError(err: unknown, fallback = 'Operation failed.'): string {
