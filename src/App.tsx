@@ -267,14 +267,17 @@ export default function App() {
     hiddenIds,
   };
 
-  const handlePublishPhotos = async (drafts: UploadWorkDraft[]): Promise<PublishResult> => {
+  const handlePublishPhotos = async (
+    drafts: UploadWorkDraft[],
+    onProgress?: (done: number, total: number) => void
+  ): Promise<PublishResult> => {
     if (!user || !isOwner || drafts.length === 0) {
       return { ok: false, error: 'Please sign in as the portfolio owner to upload photos.' };
     }
     setCloudError(null);
     setIsSaving(true);
     try {
-      const created = await uploadPhotosToCloud(user.uid, drafts, currentSettings);
+      const created = await uploadPhotosToCloud(user.uid, drafts, currentSettings, onProgress);
       if (!mountedRef.current) return { ok: true };
       const nextPortfolio = mergeUploadedPhotosIntoPortfolio(portfolio, created);
       const nextPhotoIds = new Set(remotePhotoIds);

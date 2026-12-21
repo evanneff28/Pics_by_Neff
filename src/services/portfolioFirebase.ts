@@ -674,29 +674,57 @@ async function saveSettingsDoc(
 export async function uploadPhotosToCloud(
   ownerUid: string,
   drafts: UploadWorkDraft[],
-  currentSettings: { customLogoUrl?: string; sportCategories: string[]; hiddenIds: string[] }
+  currentSettings: { customLogoUrl?: string; sportCategories: string[]; hiddenIds: string[] },
+  onProgress?: (done: number, total: number) => void
 ): Promise<RemotePhotoDoc[]> {
   const nowLabel = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
   const categories = new Set(currentSettings.sportCategories);
   const useCloudinary = isCloudinaryConfigured();
   let categoryAdded = false;
+
+  const photoDrafts = shuffleArray(drafts).filter((d) => d.kind !== 'video');
+  const total = photoDrafts.length;
+  if (total === 0) return [];
+
+  let completed = 0;
+  onProgress?.(0, total);
+
+  // Upload images in parallel (up to 6 concurrent uploads for much faster bulk shoots)
+  const uploadedUrls = new Array<string>(total);
+  const concurrency = Math.min(useCloudinary ? 6 : 3, total);
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (true) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      if (idx >= total) break;
+      const draft = photoDrafts[idx];
+      if (draft.kind === 'video') continue;
+      uploadedUrls[idx] = useCloudinary
+        ? await uploadImageToCloudinary(draft.imageUrl, draft.kind)
+        : await compressImageDataUrl(draft.imageUrl);
+      completed += 1;
+      onProgress?.(completed, total);
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
   const created: RemotePhotoDoc[] = [];
+  const docsToWrite: Array<{ id: string; data: Record<string, unknown> }> = [];
 
-  const randomizedDrafts = shuffleArray(drafts);
-
-  for (const draft of randomizedDrafts) {
+  for (let idx = 0; idx < total; idx += 1) {
+    const draft = photoDrafts[idx];
     if (draft.kind === 'video') continue;
     const id = makeUniqueId(draft.kind);
-
-    // Prefer Cloudinary free CDN (stores tiny HTTPS URL in Firestore instead of large blob)
-    const imageUrl = useCloudinary
-      ? await uploadImageToCloudinary(draft.imageUrl, draft.kind)
-      : await compressImageDataUrl(draft.imageUrl);
+    const imageUrl = uploadedUrls[idx];
 
     const groupName = draft.groupName.trim().slice(0, 120) || 'Gallery';
     const title = draft.title.trim().slice(0, 140) || groupName.slice(0, 140);
     const subtitle = draft.subtitle?.trim().slice(0, 140) || '';
     const location = draft.location.trim().slice(0, 120);
+    const dateVal = draft.date.trim().slice(0, 40) || nowLabel;
     const caption = draft.caption.trim().slice(0, 500);
     const aspect: '16/9' | '4/3' | '3/4' = draft.kind === 'portraits' ? '3/4' : '4/3';
 
@@ -713,7 +741,7 @@ export async function uploadPhotosToCloud(
       imageUrl,
       alt: groupName.slice(0, 240),
       location,
-      date: draft.date.trim().slice(0, 40) || nowLabel,
+      date: dateVal,
       caption,
       aspect,
       ownerId: ownerUid,
@@ -723,12 +751,7 @@ export async function uploadPhotosToCloud(
       docData.subtitle = subtitle;
     }
 
-    try {
-      await setDoc(doc(db, 'photos', id), docData);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `photos/${id}`);
-    }
-
+    docsToWrite.push({ id, data: docData });
     created.push({
       id,
       section: draft.kind,
@@ -738,11 +761,26 @@ export async function uploadPhotosToCloud(
       imageUrl,
       alt: groupName.slice(0, 240),
       location,
-      date: draft.date.trim().slice(0, 40) || nowLabel,
+      date: dateVal,
       caption,
       aspect,
       ownerId: ownerUid,
     });
+  }
+
+  // Save all Firestore metadata docs together in chunked batches (1 round-trip per 400 photos)
+  const chunkSize = 400;
+  for (let i = 0; i < docsToWrite.length; i += chunkSize) {
+    const chunk = docsToWrite.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      batch.set(doc(db, 'photos', item.id), item.data);
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'photos/batch');
+    }
   }
 
   if (categoryAdded) {

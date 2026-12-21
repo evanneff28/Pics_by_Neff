@@ -41,7 +41,10 @@ export interface PublishResult {
 interface UploadSectionProps {
   portfolio: PortfolioData;
   preset: UploadPreset | null;
-  onPublishPhotos: (drafts: UploadWorkDraft[]) => Promise<PublishResult>;
+  onPublishPhotos: (
+    drafts: UploadWorkDraft[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<PublishResult>;
   onPublishVideo: (draft: UploadWorkDraft) => Promise<PublishResult>;
   onUpdateLogo: (logoUrl: string) => void;
   onJumpToSection: (kind: Discipline, groupName: string) => void;
@@ -97,7 +100,9 @@ export function UploadSection({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [prepProgress, setPrepProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const cloudinaryActive = isCloudinaryConfigured();
   const [lastUpload, setLastUpload] = useState<{
@@ -167,24 +172,41 @@ export function UploadSection({
       return;
     }
     setProcessing(true);
+    setPrepProgress({ done: 0, total: files.length });
     setErrors((prev) => ({ ...prev, files: '' }));
     setLastUpload(null);
-    const loaded: QueuedPhoto[] = [];
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
-      try {
-        const dataUrl = await resizeImageFile(file);
-        loaded.push({
-          id: `q-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-          title: '',
-          imageUrl: dataUrl,
-          sizeLabel: formatFileSize(file.size),
-        });
-      } catch {
-        // skip unreadable image
+
+    const results = new Array<QueuedPhoto | null>(files.length).fill(null);
+    let doneCount = 0;
+    let nextIdx = 0;
+    const workerCount = Math.min(4, files.length);
+
+    const prepWorker = async () => {
+      while (true) {
+        const i = nextIdx;
+        nextIdx += 1;
+        if (i >= files.length) break;
+        const file = files[i];
+        try {
+          const dataUrl = await resizeImageFile(file);
+          results[i] = {
+            id: `q-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            title: '',
+            imageUrl: dataUrl,
+            sizeLabel: formatFileSize(file.size),
+          };
+        } catch {
+          // skip unreadable image
+        }
+        doneCount += 1;
+        setPrepProgress({ done: doneCount, total: files.length });
       }
-    }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => prepWorker()));
+    const loaded = results.filter((item): item is QueuedPhoto => item !== null);
     setProcessing(false);
+    setPrepProgress(null);
     if (loaded.length === 0) {
       setErrors((prev) => ({
         ...prev,
@@ -267,10 +289,14 @@ export function UploadSection({
     }));
 
     setUploading(true);
+    setUploadProgress({ done: 0, total: drafts.length });
     setErrors({});
     setLastUpload(null);
-    const result = await onPublishPhotos(drafts);
+    const result = await onPublishPhotos(drafts, (done, total) => {
+      setUploadProgress({ done, total });
+    });
     setUploading(false);
+    setUploadProgress(null);
 
     if (!result.ok) {
       setErrors({ submit: result.error || 'Upload failed. Your photos are still in the queue.' });
@@ -279,7 +305,6 @@ export function UploadSection({
 
     setLastUpload({ count: drafts.length, kind, groupName: groupName.trim() });
     setQueue([]);
-    setSubtitle('');
     setCaption('');
   };
 
@@ -487,7 +512,11 @@ export function UploadSection({
                     <ImagePlus className="h-6 w-6" aria-hidden="true" />
                   </div>
                   <p className="mt-4 text-base font-medium text-[#F4F4F5]">
-                    {processing ? 'Preparing photos...' : 'Drag and drop photos here'}
+                    {processing && prepProgress
+                      ? `Preparing photos (${prepProgress.done}/${prepProgress.total})…`
+                      : processing
+                        ? 'Preparing photos…'
+                        : 'Drag and drop photos here'}
                   </p>
                   <p className="mt-1 text-xs text-[#A1A1AA]">
                     JPG, PNG, or WebP · Upload one photo or an entire shoot at once
@@ -708,6 +737,121 @@ export function UploadSection({
                   </div>
                 </div>
 
+                {/* Always show existing galleries so you can pick one with one click */}
+                {(() => {
+                  const sportEventsMap = new Map<
+                    string,
+                    { sport: string; event: string; location: string; date: string; count: number }
+                  >();
+                  if (kind === 'sports') {
+                    for (const p of portfolio.sportsPhotos) {
+                      if (
+                        groupName.trim() &&
+                        p.sport.toLowerCase() !== groupName.trim().toLowerCase()
+                      ) {
+                        continue;
+                      }
+                      const eventName = (p.event || 'Event').trim();
+                      const key = `${p.sport.toLowerCase()}::${eventName.toLowerCase()}`;
+                      const prev = sportEventsMap.get(key);
+                      if (prev) {
+                        prev.count += 1;
+                      } else {
+                        sportEventsMap.set(key, {
+                          sport: p.sport,
+                          event: eventName,
+                          location: p.location,
+                          date: p.date,
+                          count: 1,
+                        });
+                      }
+                    }
+                  }
+                  const sportEvents = Array.from(sportEventsMap.values());
+                  const shootList =
+                    kind === 'cars'
+                      ? portfolio.carShoots.map((s) => ({
+                          title: s.title,
+                          sub: s.vehicle,
+                          location: s.location,
+                          date: s.date,
+                          count: s.frames.length,
+                        }))
+                      : kind === 'portraits'
+                        ? portfolio.portraitShoots.map((s) => ({
+                            title: s.title,
+                            sub: s.subject,
+                            location: s.location,
+                            date: s.date,
+                            count: s.frames.length,
+                          }))
+                        : [];
+
+                  if (kind === 'sports' && sportEvents.length === 0) return null;
+                  if (kind !== 'sports' && shootList.length === 0) return null;
+
+                  return (
+                    <div className="rounded-lg border border-white/10 bg-[#09090B]/70 p-3.5">
+                      <p className="mb-2 text-xs font-medium text-[#A1A1AA]">
+                        {kind === 'sports'
+                          ? 'Existing galleries in this sport (click to add into):'
+                          : 'Existing galleries (click to add into):'}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {kind === 'sports'
+                          ? sportEvents.map((ev) => {
+                              const selected =
+                                groupName.toLowerCase() === ev.sport.toLowerCase() &&
+                                subtitle.toLowerCase() === ev.event.toLowerCase();
+                              return (
+                                <button
+                                  key={`${ev.sport}-${ev.event}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setGroupName(ev.sport);
+                                    setSubtitle(ev.event);
+                                    if (ev.location) setLocation(ev.location);
+                                    if (ev.date) setDate(ev.date);
+                                    setErrors((prev) => ({ ...prev, groupName: '' }));
+                                  }}
+                                  className={`rounded-md border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'border-[#3B82F6] bg-[#3B82F6]/15 text-[#93C5FD]'
+                                      : 'border-white/10 bg-[#111114] text-[#D4D4D8] hover:border-white/30'
+                                  }`}
+                                >
+                                  {ev.event} <span className="text-[#71717A]">({ev.count})</span>
+                                </button>
+                              );
+                            })
+                          : shootList.map((s) => {
+                              const selected = groupName.toLowerCase() === s.title.toLowerCase();
+                              return (
+                                <button
+                                  key={s.title}
+                                  type="button"
+                                  onClick={() => {
+                                    setGroupName(s.title);
+                                    if (s.sub) setSubtitle(s.sub);
+                                    if (s.location) setLocation(s.location);
+                                    if (s.date) setDate(s.date);
+                                    setErrors((prev) => ({ ...prev, groupName: '' }));
+                                  }}
+                                  className={`rounded-md border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'border-[#3B82F6] bg-[#3B82F6]/15 text-[#93C5FD]'
+                                      : 'border-white/10 bg-[#111114] text-[#D4D4D8] hover:border-white/30'
+                                  }`}
+                                >
+                                  {s.title} <span className="text-[#71717A]">({s.count})</span>
+                                </button>
+                              );
+                            })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div>
                   <label htmlFor="upload-caption" className="mb-1.5 block text-xs font-medium text-[#D4D4D8]">
                     Caption or note (optional)
@@ -729,10 +873,31 @@ export function UploadSection({
                 </p>
               )}
 
+              {uploading && uploadProgress && uploadProgress.total > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[#93C5FD]">
+                    <span>
+                      Uploading {uploadProgress.done} / {uploadProgress.total} photos…
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {Math.round((uploadProgress.done / uploadProgress.total) * 100)}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-[#3B82F6] transition-all duration-200"
+                      style={{
+                        width: `${Math.round((uploadProgress.done / uploadProgress.total) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-6">
                 <div className="text-xs text-[#71717A] max-w-md">
                   {cloudinaryActive ? (
-                    <span>Hosted via Cloudinary CDN with lightweight database links.</span>
+                    <span>Hosted via Cloudinary CDN with fast parallel uploads.</span>
                   ) : (
                     <span>
                       Tip: Set <code className="text-[#A1A1AA]">VITE_CLOUDINARY_CLOUD_NAME</code> and{' '}
@@ -747,11 +912,13 @@ export function UploadSection({
                   className="inline-flex items-center gap-2 rounded-md bg-[#2563EB] px-6 py-2.5 text-sm font-semibold text-white transition-all duration-200 hover:bg-[#3B82F6] active:scale-[0.98] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Upload className="h-4 w-4" aria-hidden="true" />
-                  {uploading
-                    ? `Uploading ${queue.length} ${queue.length === 1 ? 'photo' : 'photos'}…`
-                    : queue.length > 1
-                      ? `Upload ${queue.length} Photos`
-                      : 'Upload to Portfolio'}
+                  {uploading && uploadProgress
+                    ? `Uploading ${uploadProgress.done}/${uploadProgress.total}…`
+                    : uploading
+                      ? `Uploading ${queue.length} ${queue.length === 1 ? 'photo' : 'photos'}…`
+                      : queue.length > 1
+                        ? `Upload ${queue.length} Photos`
+                        : 'Upload to Portfolio'}
                 </button>
               </div>
             </form>

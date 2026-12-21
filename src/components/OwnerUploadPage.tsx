@@ -16,7 +16,10 @@ interface OwnerUploadPageProps {
   preset: UploadPreset | null;
   cloudError: string | null;
   isSaving: boolean;
-  onPublishPhotos: (drafts: UploadWorkDraft[]) => Promise<PublishResult>;
+  onPublishPhotos: (
+    drafts: UploadWorkDraft[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<PublishResult>;
   onPublishVideo: (draft: UploadWorkDraft) => Promise<PublishResult>;
   onUpdateGallery: (
     photoIds: string[],
