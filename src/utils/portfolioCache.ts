@@ -1,12 +1,12 @@
 import { PortfolioData } from '../types/portfolio';
 
-const DB_NAME = 'pics_by_neff_cache_v1';
+const DB_NAME = 'pics_by_neff_cache_v2';
 const DB_VERSION = 1;
 const STORE_NAME = 'snapshot';
 const CACHE_KEY = 'portfolio';
 
 // Avoid re-reading Firestore on every tab switch/refresh
-export const CACHE_TTL_MS = 5 * 60 * 1000;
+export const CACHE_TTL_MS = 15 * 60 * 1000;
 
 export interface CachedPortfolioSnapshot {
   portfolio: PortfolioData;

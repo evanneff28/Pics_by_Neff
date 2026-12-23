@@ -2,12 +2,16 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
   getDoc,
   getDocs,
   limit,
+  Query,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -615,30 +619,72 @@ function mergeRemoteIntoPortfolio(
 }
 
 export async function loadRemotePortfolio() {
-  let photos: RemotePhotoDoc[] = [];
-  let videos: RemoteVideoDoc[] = [];
+  const photos: RemotePhotoDoc[] = [];
+  const videos: RemoteVideoDoc[] = [];
   let settings: RemoteSettingsDoc | null = null;
 
+  // Load ALL photos per section in parallel with clean equality pagination so galleries never get cut off at 200
+  // (alphabetical doc IDs start with "cars-", which previously hid later shoots, portraits, and sports!)
   try {
-    const pq = query(
-      collection(db, 'photos'),
-      where('section', 'in', ['sports', 'cars', 'portraits']),
-      limit(200)
+    const PHOTO_PAGE_SIZE = 500;
+    const sections: Array<'sports' | 'cars' | 'portraits'> = ['sports', 'cars', 'portraits'];
+    const perSection = await Promise.all(
+      sections.map(async (section) => {
+        const rows: RemotePhotoDoc[] = [];
+        let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+        while (true) {
+          const pq: Query<DocumentData> = lastDoc
+            ? query(
+                collection(db, 'photos'),
+                where('section', '==', section),
+                startAfter(lastDoc),
+                limit(PHOTO_PAGE_SIZE)
+              )
+            : query(
+                collection(db, 'photos'),
+                where('section', '==', section),
+                limit(PHOTO_PAGE_SIZE)
+              );
+          const snap = await getDocs(pq);
+          for (const d of snap.docs) {
+            rows.push(d.data() as RemotePhotoDoc);
+          }
+          if (snap.docs.length < PHOTO_PAGE_SIZE) break;
+          lastDoc = snap.docs[snap.docs.length - 1];
+        }
+        return rows;
+      })
     );
-    const snap = await getDocs(pq);
-    photos = snap.docs.map((d) => d.data() as RemotePhotoDoc);
+    for (const rows of perSection) {
+      photos.push(...rows);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'photos');
   }
 
   try {
-    const vq = query(
-      collection(db, 'videos'),
-      where('category', 'in', ['Sports', 'Cars', 'Portraits', 'Other']),
-      limit(100)
-    );
-    const snap = await getDocs(vq);
-    videos = snap.docs.map((d) => d.data() as RemoteVideoDoc);
+    const VIDEO_PAGE_SIZE = 200;
+    let lastVideoDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (true) {
+      const vq: Query<DocumentData> = lastVideoDoc
+        ? query(
+            collection(db, 'videos'),
+            where('category', 'in', ['Sports', 'Cars', 'Portraits', 'Other']),
+            startAfter(lastVideoDoc),
+            limit(VIDEO_PAGE_SIZE)
+          )
+        : query(
+            collection(db, 'videos'),
+            where('category', 'in', ['Sports', 'Cars', 'Portraits', 'Other']),
+            limit(VIDEO_PAGE_SIZE)
+          );
+      const snap = await getDocs(vq);
+      for (const d of snap.docs) {
+        videos.push(d.data() as RemoteVideoDoc);
+      }
+      if (snap.docs.length < VIDEO_PAGE_SIZE) break;
+      lastVideoDoc = snap.docs[snap.docs.length - 1];
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'videos');
   }
