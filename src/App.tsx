@@ -9,6 +9,7 @@ import {
   loadInquiriesFromCloud,
   loadRemotePortfolio,
   mergeUploadedPhotosIntoPortfolio,
+  migrateLegacyPhotosToCloudinary,
   removePhotoFromPortfolio,
   saveCatalogSnapshotToCloud,
   submitInquiryToCloud,
@@ -96,6 +97,7 @@ export default function App() {
   const [publicNotice, setPublicNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const partialLoadRef = useRef(false);
+  const ownerAutoRefreshedRef = useRef(false);
   const pendingCatalogBuildRef = useRef<{ portfolio: PortfolioData; hiddenIds: string[] } | null>(
     null
   );
@@ -233,6 +235,15 @@ export default function App() {
         // Error already logged by handleFirestoreError
       });
   }, [authReady, isOwner, user]);
+
+  // One-time owner refresh if cache is missing sports or portraits (e.g. right after quota resets)
+  useEffect(() => {
+    if (!authReady || !isOwner || ownerAutoRefreshedRef.current) return;
+    if (portfolio.sportsPhotos.length === 0 || portfolio.portraitShoots.length === 0) {
+      ownerAutoRefreshedRef.current = true;
+      void refreshCloudPortfolio(true);
+    }
+  }, [authReady, isOwner, portfolio.sportsPhotos.length, portfolio.portraitShoots.length, refreshCloudPortfolio]);
 
   // Sync page state with browser back/forward navigation
   useEffect(() => {
@@ -483,6 +494,38 @@ export default function App() {
     void refreshCloudPortfolio(true);
   };
 
+  const handleMigrateLegacyPhotos = async (
+    onProgress?: (progress: UploadProgress) => void
+  ): Promise<PublishResult> => {
+    if (!user || !isOwner) {
+      return { ok: false, error: 'Please sign in as the portfolio owner to move photos.' };
+    }
+    setCloudError(null);
+    setIsSaving(true);
+    try {
+      const { nextPortfolio, nextRemotePhotoIds } = await migrateLegacyPhotosToCloudinary(
+        user.uid,
+        portfolio,
+        remotePhotoIds,
+        onProgress
+      );
+      if (!mountedRef.current) return { ok: true };
+      setPortfolio(nextPortfolio);
+      setRemotePhotoIds(nextRemotePhotoIds);
+      persistSnapshot(nextPortfolio, nextRemotePhotoIds, remoteVideoIds, hiddenIds);
+      if (!partialLoadRef.current) {
+        void saveCatalogSnapshotToCloud(user.uid, nextPortfolio, hiddenIds);
+      }
+      return { ok: true };
+    } catch (err) {
+      const friendly = formatCloudError(err, 'Failed to move photos to Cloudinary.');
+      if (mountedRef.current) setCloudError(friendly);
+      return { ok: false, error: friendly };
+    } finally {
+      if (mountedRef.current) setIsSaving(false);
+    }
+  };
+
   const handleSubmitInquiry = (inquiry: Inquiry) => {
     void submitInquiryToCloud(inquiry).catch(() => {
       // Error logged by handleFirestoreError
@@ -621,6 +664,7 @@ export default function App() {
             onDeletePhoto={handleDeletePhotoFromManager}
             onAddPhotosToGallery={handleAddPhotosToGallery}
             onUpdateLogo={handleUpdateLogo}
+            onMigrateLegacyPhotos={handleMigrateLegacyPhotos}
             onJumpToSection={handleJumpFromUpload}
             onResetDefaults={handleResetDefaults}
             onBackHome={() => navigateTo('home')}

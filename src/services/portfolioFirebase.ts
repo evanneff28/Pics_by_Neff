@@ -687,6 +687,95 @@ function extractCatalogPhotosFromPortfolio(portfolio: PortfolioData): CompactPho
   return rows;
 }
 
+export function getLegacyEmbeddedPhotos(portfolio: PortfolioData): Array<{
+  id: string;
+  section: 'sports' | 'cars' | 'portraits';
+  groupName: string;
+  subtitle: string;
+  title: string;
+  imageUrl: string;
+  alt: string;
+  location: string;
+  date: string;
+  caption: string;
+  aspect: '16/9' | '4/3' | '3/4';
+}> {
+  const legacy: Array<{
+    id: string;
+    section: 'sports' | 'cars' | 'portraits';
+    groupName: string;
+    subtitle: string;
+    title: string;
+    imageUrl: string;
+    alt: string;
+    location: string;
+    date: string;
+    caption: string;
+    aspect: '16/9' | '4/3' | '3/4';
+  }> = [];
+
+  for (const p of portfolio.sportsPhotos) {
+    if (p.imageUrl.startsWith('data:image/')) {
+      legacy.push({
+        id: p.id,
+        section: 'sports',
+        groupName: p.sport,
+        subtitle: p.event || 'Event',
+        title: p.title || p.event || p.sport,
+        imageUrl: p.imageUrl,
+        alt: p.alt || p.sport,
+        location: p.location || '',
+        date: p.date || '',
+        caption: p.caption || '',
+        aspect: p.aspect || '4/3',
+      });
+    }
+  }
+  for (const s of portfolio.carShoots) {
+    for (const f of s.frames) {
+      if (f.imageUrl.startsWith('data:image/')) {
+        legacy.push({
+          id: f.id,
+          section: 'cars',
+          groupName: s.title,
+          subtitle: s.vehicle || '',
+          title: f.title || s.title,
+          imageUrl: f.imageUrl,
+          alt: f.alt || s.title,
+          location: f.location || s.location || '',
+          date: f.date || s.date || '',
+          caption: f.caption || '',
+          aspect: f.aspect || '4/3',
+        });
+      }
+    }
+  }
+  for (const s of portfolio.portraitShoots) {
+    for (const f of s.frames) {
+      if (f.imageUrl.startsWith('data:image/')) {
+        legacy.push({
+          id: f.id,
+          section: 'portraits',
+          groupName: s.title,
+          subtitle: s.subject || '',
+          title: f.title || s.title,
+          imageUrl: f.imageUrl,
+          alt: f.alt || s.title,
+          location: f.location || s.location || '',
+          date: f.date || s.date || '',
+          caption: f.caption || '',
+          aspect: f.aspect || '3/4',
+        });
+      }
+    }
+  }
+  return legacy;
+}
+
+export function countLegacyEmbeddedPhotos(portfolio: PortfolioData): number {
+  return getLegacyEmbeddedPhotos(portfolio).length;
+}
+
 export async function saveCatalogSnapshotToCloud(
   ownerUid: string,
   portfolio: PortfolioData,
@@ -694,6 +783,8 @@ export async function saveCatalogSnapshotToCloud(
 ): Promise<boolean> {
   const currentUser = auth.currentUser;
   if (!currentUser) return false;
+  // Never write a compact catalog that silently drops older DB-embedded photos
+  if (countLegacyEmbeddedPhotos(portfolio) > 0) return false;
   const rows = extractCatalogPhotosFromPortfolio(portfolio);
   const metaHeader = {
     s: portfolio.sportCategories.slice(0, 30),
@@ -1461,3 +1552,210 @@ export async function loadInquiriesFromCloud(): Promise<Inquiry[]> {
     handleFirestoreError(err, OperationType.LIST, 'inquiries');
   }
 }
+
+export async function migrateLegacyPhotosToCloudinary(
+  ownerUid: string,
+  portfolio: PortfolioData,
+  remotePhotoIds: Set<string>,
+  onProgress?: (progress: UploadProgress) => void
+): Promise<{
+  migratedCount: number;
+  nextPortfolio: PortfolioData;
+  nextRemotePhotoIds: Set<string>;
+}> {
+  const candidates = getLegacyEmbeddedPhotos(portfolio).filter((p) => remotePhotoIds.has(p.id));
+  const total = candidates.length;
+  if (total === 0) {
+    return {
+      migratedCount: 0,
+      nextPortfolio: portfolio,
+      nextRemotePhotoIds: remotePhotoIds,
+    };
+  }
+
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in as the portfolio owner to move photos to Cloudinary.');
+  }
+
+  const uploadedUrls = new Array<string>(total);
+  const fingerprints = candidates.map((c) => fingerprintImage(c.imageUrl));
+  let completed = 0;
+  let nextIdx = 0;
+  const concurrency = Math.min(4, total);
+
+  onProgress?.({
+    done: 0,
+    total,
+    percent: 0,
+    label: `Moving photos to Cloudinary (0 / ${total})…`,
+  });
+
+  const worker = async () => {
+    while (true) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= total) break;
+      const item = candidates[idx];
+      const fp = fingerprints[idx];
+      const cachedUrl = uploadedCloudinaryUrlCache.get(fp);
+      if (cachedUrl) {
+        uploadedUrls[idx] = cachedUrl;
+      } else {
+        const freshUrl = await uploadImageToCloudinary(item.imageUrl, item.section);
+        uploadedCloudinaryUrlCache.set(fp, freshUrl);
+        uploadedUrls[idx] = freshUrl;
+      }
+      completed += 1;
+      onProgress?.({
+        done: completed,
+        total,
+        percent: Math.round((completed / total) * 85),
+        label: `Moving photos to Cloudinary (${completed} / ${total})…`,
+      });
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  const idToken = await currentUser.getIdToken();
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents:commit`;
+  const docPrefix = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/photos`;
+
+  const replacements = new Map<string, { newId: string; newUrl: string }>();
+  const pairs: Array<{
+    oldId: string;
+    newId: string;
+    newUrl: string;
+    fields: Record<string, { stringValue: string }>;
+  }> = [];
+
+  for (let idx = 0; idx < total; idx += 1) {
+    const item = candidates[idx];
+    const newId = makeUniqueId(item.section);
+    const newUrl = uploadedUrls[idx];
+    const fields: Record<string, { stringValue: string }> = {
+      id: { stringValue: newId },
+      section: { stringValue: item.section },
+      groupName: { stringValue: item.groupName.trim().slice(0, 120) || 'Gallery' },
+      title: { stringValue: item.title.trim().slice(0, 140) || item.groupName.slice(0, 140) },
+      imageUrl: { stringValue: newUrl },
+      alt: { stringValue: (item.alt || item.groupName).slice(0, 240) },
+      location: { stringValue: item.location.trim().slice(0, 120) },
+      date: { stringValue: item.date.trim().slice(0, 40) },
+      caption: { stringValue: item.caption.trim().slice(0, 500) },
+      aspect: { stringValue: item.aspect },
+      ownerId: { stringValue: ownerUid },
+    };
+    if (item.subtitle.trim()) {
+      fields.subtitle = { stringValue: item.subtitle.trim().slice(0, 140) };
+    }
+    pairs.push({ oldId: item.id, newId, newUrl, fields });
+    replacements.set(item.id, { newId, newUrl });
+  }
+
+  // Commit in chunks of 5 pairs (5 creates + 5 deletes = 10 atomic writes per commit)
+  const PAIR_CHUNK = 5;
+  let committed = 0;
+  for (let start = 0; start < pairs.length; start += PAIR_CHUNK) {
+    const chunk = pairs.slice(start, start + PAIR_CHUNK);
+    const writes = chunk.flatMap((pair) => [
+      {
+        update: {
+          name: `${docPrefix}/${pair.newId}`,
+          fields: pair.fields,
+        },
+        updateTransforms: [
+          {
+            fieldPath: 'createdAt',
+            setToServerValue: 'REQUEST_TIME',
+          },
+        ],
+        currentDocument: { exists: false },
+      },
+      {
+        delete: `${docPrefix}/${pair.oldId}`,
+      },
+    ]);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ writes }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        let message = `Database update failed (${response.status}).`;
+        try {
+          const payload = (await response.json()) as { error?: { message?: string } };
+          if (payload?.error?.message) message = payload.error.message;
+        } catch {
+          // ignore
+        }
+        handleFirestoreError(new Error(message), OperationType.WRITE, 'photos/migrate');
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    committed += chunk.length;
+    onProgress?.({
+      done: committed,
+      total,
+      percent: 85 + Math.round((committed / total) * 14),
+      label: `Updating database links (${committed} / ${total})…`,
+    });
+  }
+
+  for (const fp of fingerprints) {
+    uploadedCloudinaryUrlCache.delete(fp);
+  }
+
+  const nextRemotePhotoIds = new Set(remotePhotoIds);
+  for (const [oldId, { newId }] of replacements.entries()) {
+    nextRemotePhotoIds.delete(oldId);
+    nextRemotePhotoIds.add(newId);
+  }
+
+  const mapFrame = <T extends PhotoFrame>(frame: T): T => {
+    const rep = replacements.get(frame.id);
+    if (!rep) return frame;
+    return { ...frame, id: rep.newId, imageUrl: rep.newUrl };
+  };
+
+  const nextPortfolio: PortfolioData = {
+    ...portfolio,
+    sportsPhotos: portfolio.sportsPhotos.map(mapFrame),
+    carShoots: portfolio.carShoots.map((s) => ({
+      ...s,
+      coverImage: replacements.get(s.frames[0]?.id ?? '')?.newUrl ?? s.coverImage,
+      frames: s.frames.map(mapFrame),
+    })),
+    portraitShoots: portfolio.portraitShoots.map((s) => ({
+      ...s,
+      coverImage: replacements.get(s.frames[0]?.id ?? '')?.newUrl ?? s.coverImage,
+      frames: s.frames.map(mapFrame),
+    })),
+  };
+
+  onProgress?.({
+    done: total,
+    total,
+    percent: 100,
+    label: 'All photos moved to Cloudinary!',
+  });
+
+  return {
+    migratedCount: total,
+    nextPortfolio,
+    nextRemotePhotoIds,
+  };
+}
+
