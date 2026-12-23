@@ -881,20 +881,28 @@ export async function saveCatalogSnapshotToCloud(
   }
 }
 
-async function tryLoadCatalogFromCloud(): Promise<{
-  portfolio: PortfolioData;
-  remotePhotoIds: string[];
-  remoteVideoIds: string[];
-  hiddenIds: string[];
-  usedFallbackScan: boolean;
-  partialError: string | null;
-} | null> {
+type FastCatalogResult =
+  | {
+      status: 'ok';
+      data: {
+        portfolio: PortfolioData;
+        remotePhotoIds: string[];
+        remoteVideoIds: string[];
+        hiddenIds: string[];
+        usedFallbackScan: boolean;
+        partialError: string | null;
+      };
+    }
+  | { status: 'missing' }
+  | { status: 'error'; error: unknown };
+
+async function tryLoadCatalogFromCloud(): Promise<FastCatalogResult> {
   try {
     const metaSnap = await getDoc(doc(db, 'catalog', 'meta'));
-    if (!metaSnap.exists()) return null;
+    if (!metaSnap.exists()) return { status: 'missing' };
     const metaData = metaSnap.data() as { chunkCount?: number };
     const count = typeof metaData.chunkCount === 'number' ? metaData.chunkCount : 0;
-    if (count <= 0 || count > 50) return null;
+    if (count <= 0 || count > 50) return { status: 'missing' };
 
     const chunkSnaps = await Promise.all(
       Array.from({ length: count }, (_, idx) => getDoc(doc(db, 'catalog', `chunk_${idx}`)))
@@ -908,9 +916,9 @@ async function tryLoadCatalogFromCloud(): Promise<{
 
     for (let idx = 0; idx < chunkSnaps.length; idx += 1) {
       const snap = chunkSnaps[idx];
-      if (!snap.exists()) return null;
+      if (!snap.exists()) return { status: 'missing' };
       const raw = (snap.data() as { payload?: string }).payload;
-      if (!raw) return null;
+      if (!raw) return { status: 'missing' };
       const parsed = JSON.parse(raw) as {
         s?: string[];
         h?: string[];
@@ -949,25 +957,36 @@ async function tryLoadCatalogFromCloud(): Promise<{
     }
 
     return {
-      ...mergeRemoteIntoPortfolio(photos, videos, {
-        customLogoUrl,
-        sportCategories,
-        hiddenIds,
-        ownerId: '',
-      }),
-      usedFallbackScan: false,
-      partialError: null,
+      status: 'ok',
+      data: {
+        ...mergeRemoteIntoPortfolio(photos, videos, {
+          customLogoUrl,
+          sportCategories,
+          hiddenIds,
+          ownerId: '',
+        }),
+        usedFallbackScan: false,
+        partialError: null,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return { status: 'error', error: err };
   }
 }
 
 export async function loadRemotePortfolio() {
-  // Fast path: load the entire portfolio from 1–2 compact /catalog docs (500–1000x fewer Firestore reads!)
+  // Fast path: load the entire portfolio from 1–2 compact /catalog docs (hundreds of times fewer reads)
   const fastCatalog = await tryLoadCatalogFromCloud();
-  if (fastCatalog && (fastCatalog.remotePhotoIds.length > 0 || fastCatalog.remoteVideoIds.length > 0)) {
-    return fastCatalog;
+  if (fastCatalog.status === 'ok') {
+    if (
+      fastCatalog.data.remotePhotoIds.length > 0 ||
+      fastCatalog.data.remoteVideoIds.length > 0
+    ) {
+      return fastCatalog.data;
+    }
+  } else if (fastCatalog.status === 'error') {
+    // Do NOT trigger a massive fallback collection scan when /catalog/meta itself hit 429 or a network error
+    handleFirestoreError(fastCatalog.error, OperationType.GET, 'catalog/meta');
   }
 
   // Fallback path: scan sections in parallel using Promise.allSettled so one failing section never blanks the whole site
