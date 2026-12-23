@@ -618,51 +618,299 @@ function mergeRemoteIntoPortfolio(
   };
 }
 
-export async function loadRemotePortfolio() {
-  const photos: RemotePhotoDoc[] = [];
-  const videos: RemoteVideoDoc[] = [];
-  let settings: RemoteSettingsDoc | null = null;
+const CATALOG_MAX_PAYLOAD_LEN = 650_000;
 
-  // Load ALL photos per section in parallel with clean equality pagination so galleries never get cut off at 200
-  // (alphabetical doc IDs start with "cars-", which previously hid later shoots, portraits, and sports!)
-  try {
-    const PHOTO_PAGE_SIZE = 500;
-    const sections: Array<'sports' | 'cars' | 'portraits'> = ['sports', 'cars', 'portraits'];
-    const perSection = await Promise.all(
-      sections.map(async (section) => {
-        const rows: RemotePhotoDoc[] = [];
-        let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
-        while (true) {
-          const pq: Query<DocumentData> = lastDoc
-            ? query(
-                collection(db, 'photos'),
-                where('section', '==', section),
-                startAfter(lastDoc),
-                limit(PHOTO_PAGE_SIZE)
-              )
-            : query(
-                collection(db, 'photos'),
-                where('section', '==', section),
-                limit(PHOTO_PAGE_SIZE)
-              );
-          const snap = await getDocs(pq);
-          for (const d of snap.docs) {
-            rows.push(d.data() as RemotePhotoDoc);
-          }
-          if (snap.docs.length < PHOTO_PAGE_SIZE) break;
-          lastDoc = snap.docs[snap.docs.length - 1];
-        }
-        return rows;
+type CompactPhotoRow = [
+  id: string,
+  section: 'sports' | 'cars' | 'portraits',
+  groupName: string,
+  subtitle: string,
+  title: string,
+  imageUrl: string,
+  location: string,
+  date: string,
+  caption: string,
+  aspect: '16/9' | '4/3' | '3/4',
+];
+
+function extractCatalogPhotosFromPortfolio(portfolio: PortfolioData): CompactPhotoRow[] {
+  const rows: CompactPhotoRow[] = [];
+  for (const p of portfolio.sportsPhotos) {
+    if (p.imageUrl.startsWith('data:image/')) continue;
+    rows.push([
+      p.id,
+      'sports',
+      p.sport,
+      p.event || 'Event',
+      p.title || p.event || p.sport,
+      p.imageUrl,
+      p.location || '',
+      p.date || '',
+      p.caption || '',
+      p.aspect || '4/3',
+    ]);
+  }
+  for (const s of portfolio.carShoots) {
+    for (const f of s.frames) {
+      if (f.imageUrl.startsWith('data:image/')) continue;
+      rows.push([
+        f.id,
+        'cars',
+        s.title,
+        s.vehicle || '',
+        f.title || s.title,
+        f.imageUrl,
+        f.location || s.location || '',
+        f.date || s.date || '',
+        f.caption || '',
+        f.aspect || '4/3',
+      ]);
+    }
+  }
+  for (const s of portfolio.portraitShoots) {
+    for (const f of s.frames) {
+      if (f.imageUrl.startsWith('data:image/')) continue;
+      rows.push([
+        f.id,
+        'portraits',
+        s.title,
+        s.subject || '',
+        f.title || s.title,
+        f.imageUrl,
+        f.location || s.location || '',
+        f.date || s.date || '',
+        f.caption || '',
+        f.aspect || '3/4',
+      ]);
+    }
+  }
+  return rows;
+}
+
+export async function saveCatalogSnapshotToCloud(
+  ownerUid: string,
+  portfolio: PortfolioData,
+  hiddenIds: string[] = []
+): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return false;
+  const rows = extractCatalogPhotosFromPortfolio(portfolio);
+  const metaHeader = {
+    s: portfolio.sportCategories.slice(0, 30),
+    h: hiddenIds.slice(0, 100),
+    l:
+      portfolio.customLogoUrl && !portfolio.customLogoUrl.startsWith('data:image/')
+        ? portfolio.customLogoUrl
+        : '',
+    v: portfolio.videos.map((v) => ({
+      id: v.id,
+      title: v.title,
+      category: v.category,
+      duration: v.duration,
+      date: v.date,
+      note: v.note,
+      videoUrl: v.videoUrl || '',
+      aspectLabel: v.aspectLabel,
+      frameTone: v.frameTone,
+    })),
+  };
+
+  // Split compact photo rows into JSON chunks <= 650KB (1,000+ Cloudinary URLs easily fit in 1 doc!)
+  const chunks: string[] = [];
+  let currentRows: CompactPhotoRow[] = [];
+  for (const row of rows) {
+    currentRows.push(row);
+    const candidate = JSON.stringify({
+      ...(chunks.length === 0 ? metaHeader : {}),
+      p: currentRows,
+    });
+    if (candidate.length > CATALOG_MAX_PAYLOAD_LEN && currentRows.length > 1) {
+      currentRows.pop();
+      chunks.push(
+        JSON.stringify({
+          ...(chunks.length === 0 ? metaHeader : {}),
+          p: currentRows,
+        })
+      );
+      currentRows = [row];
+    }
+  }
+  if (currentRows.length > 0 || chunks.length === 0) {
+    chunks.push(
+      JSON.stringify({
+        ...(chunks.length === 0 ? metaHeader : {}),
+        p: currentRows,
       })
     );
-    for (const rows of perSection) {
-      photos.push(...rows);
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'photos');
   }
 
   try {
+    const idToken = await currentUser.getIdToken();
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents:commit`;
+    const docPrefix = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/catalog`;
+
+    const writes = [
+      ...chunks.map((payload, idx) => ({
+        update: {
+          name: `${docPrefix}/chunk_${idx}`,
+          fields: {
+            id: { stringValue: `chunk_${idx}` },
+            payload: { stringValue: payload },
+            ownerId: { stringValue: ownerUid },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      })),
+      {
+        update: {
+          name: `${docPrefix}/meta`,
+          fields: {
+            id: { stringValue: 'meta' },
+            chunkCount: { integerValue: String(chunks.length) },
+            ownerId: { stringValue: ownerUid },
+          },
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ];
+
+    const res = await fetch(commitUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function tryLoadCatalogFromCloud(): Promise<{
+  portfolio: PortfolioData;
+  remotePhotoIds: string[];
+  remoteVideoIds: string[];
+  hiddenIds: string[];
+  usedFallbackScan: boolean;
+  partialError: string | null;
+} | null> {
+  try {
+    const metaSnap = await getDoc(doc(db, 'catalog', 'meta'));
+    if (!metaSnap.exists()) return null;
+    const metaData = metaSnap.data() as { chunkCount?: number };
+    const count = typeof metaData.chunkCount === 'number' ? metaData.chunkCount : 0;
+    if (count <= 0 || count > 50) return null;
+
+    const chunkSnaps = await Promise.all(
+      Array.from({ length: count }, (_, idx) => getDoc(doc(db, 'catalog', `chunk_${idx}`)))
+    );
+
+    const photos: RemotePhotoDoc[] = [];
+    let videos: RemoteVideoDoc[] = [];
+    let sportCategories: string[] = [];
+    let hiddenIds: string[] = [];
+    let customLogoUrl: string | undefined;
+
+    for (let idx = 0; idx < chunkSnaps.length; idx += 1) {
+      const snap = chunkSnaps[idx];
+      if (!snap.exists()) return null;
+      const raw = (snap.data() as { payload?: string }).payload;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        s?: string[];
+        h?: string[];
+        l?: string;
+        v?: Array<Omit<RemoteVideoDoc, 'ownerId'>>;
+        p?: CompactPhotoRow[];
+      };
+      if (idx === 0) {
+        if (Array.isArray(parsed.s)) sportCategories = parsed.s;
+        if (Array.isArray(parsed.h)) hiddenIds = parsed.h;
+        if (parsed.l) customLogoUrl = parsed.l;
+        if (Array.isArray(parsed.v)) {
+          videos = parsed.v.map((item) => ({ ...item, ownerId: '' }));
+        }
+      }
+      if (Array.isArray(parsed.p)) {
+        for (const row of parsed.p) {
+          const [id, section, groupName, subtitle, title, imageUrl, location, date, caption, aspect] =
+            row;
+          photos.push({
+            id,
+            section,
+            groupName,
+            subtitle: subtitle || undefined,
+            title,
+            imageUrl,
+            alt: title || groupName,
+            location,
+            date,
+            caption,
+            aspect,
+            ownerId: '',
+          });
+        }
+      }
+    }
+
+    return {
+      ...mergeRemoteIntoPortfolio(photos, videos, {
+        customLogoUrl,
+        sportCategories,
+        hiddenIds,
+        ownerId: '',
+      }),
+      usedFallbackScan: false,
+      partialError: null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function loadRemotePortfolio() {
+  // Fast path: load the entire portfolio from 1–2 compact /catalog docs (500–1000x fewer Firestore reads!)
+  const fastCatalog = await tryLoadCatalogFromCloud();
+  if (fastCatalog && (fastCatalog.remotePhotoIds.length > 0 || fastCatalog.remoteVideoIds.length > 0)) {
+    return fastCatalog;
+  }
+
+  // Fallback path: scan sections in parallel using Promise.allSettled so one failing section never blanks the whole site
+  const PHOTO_PAGE_SIZE = 500;
+  const sections: Array<'sports' | 'cars' | 'portraits'> = ['sports', 'cars', 'portraits'];
+
+  const sectionTasks = sections.map(async (section) => {
+    const rows: RemotePhotoDoc[] = [];
+    let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (true) {
+      const pq: Query<DocumentData> = lastDoc
+        ? query(
+            collection(db, 'photos'),
+            where('section', '==', section),
+            startAfter(lastDoc),
+            limit(PHOTO_PAGE_SIZE)
+          )
+        : query(
+            collection(db, 'photos'),
+            where('section', '==', section),
+            limit(PHOTO_PAGE_SIZE)
+          );
+      const snap = await getDocs(pq);
+      for (const d of snap.docs) {
+        rows.push(d.data() as RemotePhotoDoc);
+      }
+      if (snap.docs.length < PHOTO_PAGE_SIZE) break;
+      lastDoc = snap.docs[snap.docs.length - 1];
+    }
+    return rows;
+  });
+
+  const videoTask = (async () => {
+    const rows: RemoteVideoDoc[] = [];
     const VIDEO_PAGE_SIZE = 200;
     let lastVideoDoc: QueryDocumentSnapshot<DocumentData> | null = null;
     while (true) {
@@ -680,25 +928,55 @@ export async function loadRemotePortfolio() {
           );
       const snap = await getDocs(vq);
       for (const d of snap.docs) {
-        videos.push(d.data() as RemoteVideoDoc);
+        rows.push(d.data() as RemoteVideoDoc);
       }
       if (snap.docs.length < VIDEO_PAGE_SIZE) break;
       lastVideoDoc = snap.docs[snap.docs.length - 1];
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'videos');
-  }
+    return rows;
+  })();
 
-  try {
-    const sSnap = await getDoc(doc(db, 'settings', 'portfolio'));
-    if (sSnap.exists()) {
-      settings = sSnap.data() as RemoteSettingsDoc;
+  const settingsTask = getDoc(doc(db, 'settings', 'portfolio')).then((snap) =>
+    snap.exists() ? (snap.data() as RemoteSettingsDoc) : null
+  );
+
+  const [sportsRes, carsRes, portraitsRes, videosRes, settingsRes] = await Promise.allSettled([
+    sectionTasks[0],
+    sectionTasks[1],
+    sectionTasks[2],
+    videoTask,
+    settingsTask,
+  ]);
+
+  const photos: RemotePhotoDoc[] = [];
+  let succeededCount = 0;
+  let firstError: unknown = null;
+
+  for (const res of [carsRes, portraitsRes, sportsRes]) {
+    if (res.status === 'fulfilled') {
+      photos.push(...res.value);
+      succeededCount += 1;
+    } else if (!firstError) {
+      firstError = res.reason;
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'settings/portfolio');
   }
 
-  return mergeRemoteIntoPortfolio(photos, videos, settings);
+  const videos: RemoteVideoDoc[] = videosRes.status === 'fulfilled' ? videosRes.value : [];
+  if (videosRes.status === 'fulfilled') succeededCount += 1;
+
+  const settings: RemoteSettingsDoc | null =
+    settingsRes.status === 'fulfilled' ? settingsRes.value : null;
+
+  // Only throw if EVERY single section failed (so partial galleries still render cleanly!)
+  if (succeededCount === 0 && firstError) {
+    handleFirestoreError(firstError, OperationType.LIST, 'photos');
+  }
+
+  return {
+    ...mergeRemoteIntoPortfolio(photos, videos, settings),
+    usedFallbackScan: true,
+    partialError: firstError ? formatCloudError(firstError, '') : null,
+  };
 }
 
 async function saveSettingsDoc(

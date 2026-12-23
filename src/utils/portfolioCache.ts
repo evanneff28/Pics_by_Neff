@@ -1,12 +1,13 @@
 import { PortfolioData } from '../types/portfolio';
 
 const DB_NAME = 'pics_by_neff_cache_v2';
+const LEGACY_DB_NAME = 'pics_by_neff_cache_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'snapshot';
 const CACHE_KEY = 'portfolio';
 
-// Avoid re-reading Firestore on every tab switch/refresh
-export const CACHE_TTL_MS = 15 * 60 * 1000;
+// Avoid re-reading Firestore on every tab switch/refresh (owner edits update cache immediately)
+export const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 export interface CachedPortfolioSnapshot {
   portfolio: PortfolioData;
@@ -16,9 +17,9 @@ export interface CachedPortfolioSnapshot {
   cachedAt: number;
 }
 
-function openCacheDb(): Promise<IDBDatabase> {
+function openCacheDb(name = DB_NAME): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+    const req = window.indexedDB.open(name, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -30,10 +31,9 @@ function openCacheDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadCachedPortfolio(): Promise<CachedPortfolioSnapshot | null> {
-  if (typeof window === 'undefined' || !('indexedDB' in window)) return null;
+async function readSnapshotFromDb(name: string): Promise<CachedPortfolioSnapshot | null> {
   try {
-    const db = await openCacheDb();
+    const db = await openCacheDb(name);
     const record = await new Promise<CachedPortfolioSnapshot | undefined>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
@@ -49,6 +49,18 @@ export async function loadCachedPortfolio(): Promise<CachedPortfolioSnapshot | n
   } catch {
     return null;
   }
+}
+
+export async function loadCachedPortfolio(): Promise<CachedPortfolioSnapshot | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) return null;
+  const current = await readSnapshotFromDb(DB_NAME);
+  if (current) return current;
+  // Fall back to older v1 snapshot (treated as stale so it still refreshes when DB allows)
+  const legacy = await readSnapshotFromDb(LEGACY_DB_NAME);
+  if (legacy) {
+    return { ...legacy, cachedAt: 0 };
+  }
+  return null;
 }
 
 export async function saveCachedPortfolio(snapshot: CachedPortfolioSnapshot): Promise<void> {

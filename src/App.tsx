@@ -10,6 +10,7 @@ import {
   loadRemotePortfolio,
   mergeUploadedPhotosIntoPortfolio,
   removePhotoFromPortfolio,
+  saveCatalogSnapshotToCloud,
   submitInquiryToCloud,
   updateGalleryInCloud,
   updateGalleryInPortfolio,
@@ -60,6 +61,13 @@ const PAGE_HASH: Record<AppPage, string> = {
   upload: '/upload',
 };
 
+function countPortfolioPhotos(data: PortfolioData): number {
+  let total = data.sportsPhotos.length;
+  for (const s of data.carShoots) total += s.frames.length;
+  for (const s of data.portraitShoots) total += s.frames.length;
+  return total;
+}
+
 export default function App() {
   const [portfolio, setPortfolio] = useState<PortfolioData>(SEED_PORTFOLIO);
   const [remotePhotoIds, setRemotePhotoIds] = useState<Set<string>>(new Set());
@@ -87,6 +95,10 @@ export default function App() {
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [publicNotice, setPublicNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const partialLoadRef = useRef(false);
+  const pendingCatalogBuildRef = useRef<{ portfolio: PortfolioData; hiddenIds: string[] } | null>(
+    null
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,6 +145,16 @@ export default function App() {
     try {
       const result = await loadRemotePortfolio();
       if (!mountedRef.current) return;
+
+      const cachedCount = cached ? countPortfolioPhotos(cached.portfolio) : 0;
+      const resultCount = countPortfolioPhotos(result.portfolio);
+      // If one section hit quota, keep a richer cached portfolio instead of downgrading it
+      if (result.partialError && cached && cachedCount > resultCount) {
+        setCloudError(result.partialError);
+        setPublicNotice(null);
+        return;
+      }
+
       setPortfolio((prev) => ({
         ...result.portfolio,
         inquiries: prev.inquiries,
@@ -141,14 +163,31 @@ export default function App() {
       setRemoteVideoIds(new Set(result.remoteVideoIds));
       setHiddenIds(result.hiddenIds);
       setPublicNotice(null);
-      setCloudError(null);
+      setCloudError(result.partialError);
+      partialLoadRef.current = Boolean(result.partialError);
       await saveCachedPortfolio({
         portfolio: result.portfolio,
         remotePhotoIds: result.remotePhotoIds,
         remoteVideoIds: result.remoteVideoIds,
         hiddenIds: result.hiddenIds,
-        cachedAt: Date.now(),
+        // Mark partial results stale (0) so they keep displaying offline while retrying later
+        cachedAt: result.partialError ? 0 : Date.now(),
       });
+
+      if (result.usedFallbackScan && !result.partialError) {
+        if (auth.currentUser && isOwnerUser(auth.currentUser)) {
+          void saveCatalogSnapshotToCloud(
+            auth.currentUser.uid,
+            result.portfolio,
+            result.hiddenIds
+          );
+        } else {
+          pendingCatalogBuildRef.current = {
+            portfolio: result.portfolio,
+            hiddenIds: result.hiddenIds,
+          };
+        }
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       const friendly = formatCloudError(err, 'Could not load photos right now.');
@@ -174,11 +213,16 @@ export default function App() {
     void refreshCloudPortfolio(false);
   }, [refreshCloudPortfolio]);
 
-  // Load private booking inquiries ONLY when verified owner signs in
+  // Load private booking inquiries ONLY when verified owner signs in, and flush any pending fast-catalog build
   useEffect(() => {
     if (!authReady || !isOwner) {
       setPortfolio((prev) => (prev.inquiries.length > 0 ? { ...prev, inquiries: [] } : prev));
       return;
+    }
+    if (user && pendingCatalogBuildRef.current) {
+      const pending = pendingCatalogBuildRef.current;
+      pendingCatalogBuildRef.current = null;
+      void saveCatalogSnapshotToCloud(user.uid, pending.portfolio, pending.hiddenIds);
     }
     loadInquiriesFromCloud()
       .then((inquiries) => {
@@ -188,7 +232,7 @@ export default function App() {
       .catch(() => {
         // Error already logged by handleFirestoreError
       });
-  }, [authReady, isOwner]);
+  }, [authReady, isOwner, user]);
 
   // Sync page state with browser back/forward navigation
   useEffect(() => {
@@ -287,6 +331,9 @@ export default function App() {
       setRemotePhotoIds(nextPhotoIds);
       setPublicNotice(null);
       persistSnapshot(nextPortfolio, nextPhotoIds, remoteVideoIds, hiddenIds);
+      if (!partialLoadRef.current) {
+        void saveCatalogSnapshotToCloud(user.uid, nextPortfolio, hiddenIds);
+      }
       return { ok: true };
     } catch (err) {
       const friendly = formatCloudError(err, 'Failed to upload photos.');
@@ -315,6 +362,9 @@ export default function App() {
       setPortfolio(nextPortfolio);
       setRemoteVideoIds(nextVideoIds);
       persistSnapshot(nextPortfolio, remotePhotoIds, nextVideoIds, hiddenIds);
+      if (!partialLoadRef.current) {
+        void saveCatalogSnapshotToCloud(user.uid, nextPortfolio, hiddenIds);
+      }
       return { ok: true };
     } catch (err) {
       const friendly = formatCloudError(err, 'Failed to save video.');
@@ -338,6 +388,9 @@ export default function App() {
       };
       setPortfolio(nextPortfolio);
       persistSnapshot(nextPortfolio, remotePhotoIds, remoteVideoIds, hiddenIds);
+      if (!partialLoadRef.current) {
+        void saveCatalogSnapshotToCloud(user.uid, nextPortfolio, hiddenIds);
+      }
     } catch (err) {
       if (mountedRef.current) setCloudError(formatCloudError(err, 'Failed to update logo.'));
     } finally {
@@ -363,6 +416,9 @@ export default function App() {
       const nextPortfolio = updateGalleryInPortfolio(portfolio, photoIds, update);
       setPortfolio(nextPortfolio);
       persistSnapshot(nextPortfolio, remotePhotoIds, remoteVideoIds, hiddenIds);
+      if (!partialLoadRef.current) {
+        void saveCatalogSnapshotToCloud(user.uid, nextPortfolio, hiddenIds);
+      }
       return { ok: true };
     } catch (err) {
       const friendly = formatCloudError(err, 'Failed to update gallery.');
@@ -393,6 +449,9 @@ export default function App() {
       setRemotePhotoIds(nextPhotoIds);
       setHiddenIds(nextHiddenIds);
       persistSnapshot(nextPortfolio, nextPhotoIds, remoteVideoIds, nextHiddenIds);
+      if (!partialLoadRef.current) {
+        void saveCatalogSnapshotToCloud(user.uid, nextPortfolio, nextHiddenIds);
+      }
       return { ok: true };
     } catch (err) {
       const friendly = formatCloudError(err, 'Failed to remove photo.');

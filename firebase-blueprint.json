@@ -67,6 +67,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["sportCategories", "hiddenIds", "ownerId", "updatedAt"]
+    },
+    "CatalogChunk": {
+      "title": "CatalogChunk",
+      "description": "Compact public portfolio snapshot chunk containing photo/video metadata and Cloudinary URLs for fast single-read loading.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "payload": { "type": "string", "maxLength": 750000 },
+        "chunkCount": { "type": "integer" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "updatedAt"]
     }
   },
   "firestore": {
@@ -85,6 +98,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PortfolioSettings" },
       "description": "Publicly readable portfolio settings document; writable only by the owner."
+    },
+    "/catalog/{chunkId}": {
+      "schema": { "$ref": "#/entities/CatalogChunk" },
+      "description": "Compact public read snapshot chunks so visitors load all galleries in 1-2 database reads; writable only by the owner."
     }
   }
 }

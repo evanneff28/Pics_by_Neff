@@ -185,5 +185,33 @@ service cloud.firestore {
         ]);
       allow delete: if false;
     }
+
+    function isValidCatalogChunk(data, chunkId) {
+      return data.keys().hasAll(['id', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'payload', 'chunkCount', 'ownerId', 'updatedAt'])
+        && data.id is string && data.id == chunkId && isValidId(data.id)
+        && isValidOptionalString(data, 'payload', 750000)
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 50))
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    // Compact public snapshot chunks (1-2 reads per visitor instead of scanning every photo doc); owner-only writes
+    match /catalog/{chunkId} {
+      allow get: if isValidId(chunkId);
+      allow list: if false;
+      allow create: if isOwner()
+        && isValidId(chunkId)
+        && isValidCatalogChunk(incoming(), chunkId)
+        && incoming().ownerId == request.auth.uid;
+      allow update: if isOwner()
+        && isValidId(chunkId)
+        && isValidCatalogChunk(incoming(), chunkId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'payload', 'chunkCount', 'ownerId', 'updatedAt'
+        ]);
+      allow delete: if isOwner() && isValidId(chunkId);
+    }
   }
 }
